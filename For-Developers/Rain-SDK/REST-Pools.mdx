@@ -1,0 +1,611 @@
+---
+title: "API: Pools"
+description: "Pool listing, search, access codes and resolution history"
+---
+
+All pool endpoints deal in Mongo ObjectIds (`_id`, 24-char hex), not
+contract addresses — except `getPoolByContractAddress`, which exists exactly
+to bridge the two. See [Pools & sub-pools](/For-Developers/Rain-SDK/Pools-and-Subpools)
+for the pool → subPools → options data model, and the
+[REST overview](/For-Developers/Rain-SDK/API-Reference) for the envelope, auth and error rules.
+
+## Listing & discovery
+
+<AccordionGroup>
+  <Accordion title="getPublicPools — GET /pools/public-pools">
+    ```typescript
+    getPublicPools(params: PublicPoolsParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type          | Notes             |
+    | -------- | ------------- | ----------------- |
+    | `limit`  | `number?`     | Page size         |
+    | `offset` | `number?`     | Pagination offset |
+    | `tag`    | `string?`     | Filter by tag     |
+    | `sortBy` | `string?`     | Sort key          |
+    | `status` | `PoolStatus?` | e.g. `'Live'`     |
+
+    Response (trimmed — each pool also carries `poolTrxHash`,
+    `poolOwnerWalletAddress`, `poolImage`, `startDate`, `updatedAt`, `__v`, …):
+
+    ```typescript title="getPublicPools — response"
+    {
+      statusCode: 200,
+      message: "Public pool list fetched successfully",
+      data: {
+        pools: [
+          {
+            _id: "6a60c9487ccdd76caf4c8bdb",
+            contractAddress: "0x209a30b9c52d1583b0fbf6493894eb07569bca84",
+            question: "Will it rain in Israel on July 21, 2026?",
+            status: "Closed",              // pool status
+            isFinalized: boolean,
+            isPrivate: boolean,
+            participantCount: 1,
+            tags: ["science", /* … */],
+            endDate: "2026-07-22T13:48:28.888Z",
+            token: { tokenAddress, tokenSymbol: "USDTm", tokenDecimals: 6, tokenName, tokenLogo },
+            totalLiquidity: 100000000,     // token smallest units
+            totalLiquidityUSD: 100000000,
+            totalVolume: 109523808,
+            totalVolumeUSD: 109523808,
+            subPools: [
+              {
+                _id: "6a60c9487ccdd76caf4c8bdd",
+                subPoolIndex: 1,           // 1-based
+                question: "Will it rain in Israel on July 21, 2026?",
+                options: [
+                  {
+                    optionName: "Yes",
+                    choiceIndex: 1,        // 1-based
+                    price: 0,              // 0..1 decimal
+                    percentage: 0,         // 0..100
+                    price24hAgo: null, change24h: null, changePercent24h: null
+                  }
+                ],
+                topOption: { optionName: "No", choiceIndex: 2, percentage: 100, price: 1, /* … */ },
+                winnerOption: {            // null while unresolved
+                  choiceIndex: 2,
+                  optionId: "6a60c9487ccdd76caf4c8bdf",
+                  decidedBy: "lex",
+                  createdAt: "2026-07-22T13:57:08.180Z"
+                },
+                poolFinalized: boolean, isDisputed: boolean, isAppealed: boolean,
+                immediateResolution: boolean, resolutionRound: 0,
+                status: "Closed"           // subPool status
+              }
+            ]
+          }
+        ],
+        count: 298,
+        pages: 60
+      }
+    }
+    ```
+
+    This is the richest list endpoint: unlike `getPoolById`, list items include
+    live odds (`price` / `percentage` / 24h change per option) and a computed
+    `topOption` per subPool. On an unresolved Live pool, expect
+    `winnerOption: null` and populated `price24hAgo` / `change24h` /
+    `changePercent24h` numbers.
+  </Accordion>
+
+  <Accordion title="getPrivatePools — GET /pools/pools-private">
+    ```typescript
+    getPrivatePools(params: PrivatePoolsParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type          |
+    | -------- | ------------- |
+    | `limit`  | `number?`     |
+    | `offset` | `number?`     |
+    | `tag`    | `string?`     |
+    | `status` | `PoolStatus?` |
+
+    Same params as `getPublicPools` minus `sortBy`, restricted to private pools.
+
+    Works without a token (the optional-token signature is accurate here).
+    Response: message `"Private pool list fetched successfully"`, same
+    `{ pools, count, pages }` shape as `getPublicPools`, with per-option odds
+    (`price`/`percentage`/24h fields) and `topOption` per subPool — with these
+    differences: list items **omit** `token`, `totalLiquidityUSD`,
+    `totalVolumeUSD` and `poolImage`, and subPools carry no `winnerOption` key.
+  </Accordion>
+
+  <Accordion title="getFeaturedPools — GET /pools/get-featured-pools">
+    ```typescript
+    getFeaturedPools(accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    No params. Response (trimmed): same enriched pool-card shape as
+    `getPublicPools`, without pagination metadata:
+
+    ```typescript title="getFeaturedPools — response"
+    {
+      statusCode: 200,
+      message: "Public pool list with price data fetched successfully",
+      data: {
+        pools: [
+          {
+            _id, question, status: "Live", poolImage, tags,
+            participantCount, endDate, token: { /* … */ },
+            totalLiquidity, totalLiquidityUSD, totalVolume, totalVolumeUSD,
+            subPools: [
+              {
+                _id, subPoolIndex, question, mergedQuestion,
+                options: [{ optionName, choiceIndex, price: 0.57, percentage: 57,
+                            price24hAgo, change24h, changePercent24h }],
+                topOption: { /* same option shape */ },
+                status: "Pending_Finalization"
+              }
+            ]
+          }
+          // …
+        ]
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getRelatedPools — GET /pools/get-related-pools/{poolId}">
+    ```typescript
+    getRelatedPools(params: RelatedPoolsParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type      |
+    | -------- | --------- |
+    | `poolId` | `string`  |
+    | `limit`  | `number?` |
+    | `offset` | `number?` |
+
+    Response: `data.pools[]` in the same enriched card shape as
+    `getFeaturedPools` (options with `price`/`percentage`/24h stats, `topOption`
+    per subPool), plus `count` and `pages` pagination metadata
+    (e.g. `count: 35, pages: 12`). Related pools are matched on
+    overlapping tags.
+  </Accordion>
+
+  <Accordion title="getTrendingTags — GET /pools/trending-tags">
+    ```typescript
+    getTrendingTags(params: TrendingTagsParams): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param   | Type      |
+    | ------- | --------- |
+    | `limit` | `number?` |
+
+    The only pool method that takes no `accessToken` at all.
+
+    ```typescript title="getTrendingTags — response"
+    {
+      statusCode: 200,
+      message: "Trending tags fetched successfully",
+      data: {
+        tags: [
+          {
+            tag: "barcelona",
+            marketCount: 2,
+            activityScore: 1990,
+            tradeVolumeUSD: 1590,
+            tradeCount: 16,
+            liquidityUSD: 0,
+            liquidityEventCount: 0,
+            lastActivityAt: "2026-07-22T09:11:30.541Z"
+          }
+        ],
+        count: 50,
+        windowHours: 24,
+        lastUpdatedAt: "2026-07-22T18:06:04.816Z"
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getAllPoolsCount — GET /pools/get-all-pools-count">
+    ```typescript
+    getAllPoolsCount(accessToken?: string): Promise<ApiResponse<{ openPoolsCount: number }>>
+    ```
+
+    ```typescript title="getAllPoolsCount — response"
+    {
+      statusCode: 200,
+      message: " pools count fetched successfully",
+      data: {
+        poolsCount: 307
+      }
+    }
+    ```
+
+    The TypeScript return type says `{ openPoolsCount }`, but the live backend
+    returns `{ poolsCount }`. Read `data.poolsCount` (cast through `unknown` or
+    use the loose `ApiResponse<unknown>` view) — the typed field does not exist
+    on the wire.
+  </Accordion>
+</AccordionGroup>
+
+## Lookup & search
+
+<AccordionGroup>
+  <Accordion title="getPoolById — GET /pools/pool/{id}">
+    ```typescript
+    getPoolById(params: { id: string }, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    `id` is the pool's Mongo `_id`. Returns the full pool document — richer than
+    the list items (`ipfsURL`, `poolDescription`, `tradingModel`, `disputeData`,
+    per-subPool `winnerProposer`/`consensusExplanation`) but with odds exposed as
+    per-side `sidePrices` rather than per-option 24h stats:
+
+    ```typescript title="getPoolById — response (trimmed)"
+    {
+      statusCode: 200,
+      message: "Pool retrive successfully",   // sic
+      data: {
+        _id: "6a60c9487ccdd76caf4c8bdb",
+        poolTrxHash: "0xcf4a…",
+        contractAddress: "0x209a30b9c52d1583b0fbf6493894eb07569bca84",
+        question: "Will it rain in Israel on July 21, 2026?",
+        poolDescription: "This market resolves YES if measurable precipita…",
+        tags: ["science", /* … */],
+        creator: "6a5f62a67ccdd76cafc54b9c",   // user _id
+        isPrivate: boolean, accessCode: null,
+        startDate, endDate, originalEndDate,
+        isFinalized: boolean, isAiResolver: boolean,
+        ipfsURL: "QmRA2SWu5awZrfjXSyFHrtnqgNtpd13fuLvKgNJJiMz2Vk",
+        tradingModel: "OrderBook",             // or "AMM"
+        version: 1,
+        token: { tokenAddress, tokenSymbol: "USDTm", tokenDecimals: 6, /* … */ },
+        subPools: [
+          {
+            _id: "6a60c9487ccdd76caf4c8bdd",
+            parentPool: "6a60c9487ccdd76caf4c8bdb",
+            question, mergedQuestion,
+            subPoolIndex: 1,
+            options: [{ optionName: "Yes", choiceIndex: 1, _id: "…" }],
+            poolFinalized, isDisputed, isAppealed, immediateResolution,
+            isAiResolver, resolutionRound: 0, endDate,
+            winnerProposer: { user, walletAddress, role: "creator", createdAt },
+            consensusExplanation: "<h2>Decision Rendered: No</h2>…",  // HTML
+            winnerOption: { choiceIndex: 2, optionId, decidedBy: "lex", createdAt },
+            volume: 109523808,
+            liquidity: 100000000,
+            volumePercentage: 100,
+            sidePrices: {
+              yes: { price: 0, percentage: 0 },
+              no:  { price: 1, percentage: 100 }
+            },
+            status: "Closed"
+          }
+        ],
+        totalVolume: 109523808,
+        totalLiquidity: 100000000,
+        poolOwnerNameOrWallet: "0x931830cd…",
+        status: "Closed",
+        disputeData: [
+          {
+            _id, pool, poolAddress, subPool, subPoolIndex: 1,
+            aiResponse: { consensusIndex: 2, consensusExplanation: "<h2>…" },
+            stage: "ai", status: "resolved", resolvedBy: "ai",
+            caller: "0x1fdeb…", retryCount: 0, resolutionRound: 0,
+            createdAt, resolvedAt
+          }
+        ]
+      }
+    }
+    ```
+
+    Check `tradingModel` here before deciding how to read order data: on AMM
+    markets the on-chain [order-book reads](/For-Developers/Rain-SDK/Order-Book) return zeros/empty
+    (and the two `getUserActive*Orders` getters revert on every market — use REST
+    [`getUserOrders`](/For-Developers/Rain-SDK/REST-Orders) instead).
+  </Accordion>
+
+  <Accordion title="getPoolByContractAddress — GET /pools/poolByContractAddress/{contractAddress}">
+    ```typescript
+    getPoolByContractAddress(params: { contractAddress: string }, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    The bridge from on-chain to REST: pass the market's contract address
+    (lowercase), get the same full pool document as `getPoolById`
+    (message `"Pool retrieved successfully"`; the only observed difference is
+    that subPools lack the `volumePercentage` field). Use it to recover the
+    Mongo `_id` for every other endpoint.
+  </Accordion>
+
+  <Accordion title="searchPool — GET /pools/search-pool?question=…">
+    ```typescript
+    searchPool(params: SearchPoolParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param      | Type     | Notes                                |
+    | ---------- | -------- | ------------------------------------ |
+    | `question` | `string` | Free-text search over pool questions |
+
+    Returns lightweight hits (max 10 observed), no pagination metadata:
+
+    ```typescript title="searchPool — response"
+    {
+      statusCode: 200,
+      message: "Pools fetched successfully",
+      data: [
+        {
+          _id: "6a30015dca720555ed253f43",
+          poolImage: "https://media-rain-profile.s3.us-east-1.amazonaw…",
+          question: "Who will win the next T20 International match?",
+          status: "Live",
+          tags: ["Sports", /* … */]
+        }
+      ]
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="searchPoolById — GET /pools/search/{poolId}">
+    ```typescript
+    searchPoolById(params: { poolId: string }, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    A mid-weight lookup: the pool document
+    *without* `subPools`, stats or dispute data — everything up to the `token`
+    object:
+
+    ```typescript title="searchPoolById — response (trimmed)"
+    {
+      statusCode: 200,
+      message: "Pool retrieved successfully",
+      data: {
+        _id, poolTrxHash, contractAddress, question, poolImage, tags,
+        creator, isPrivate, startDate, endDate, originalEndDate,
+        poolOwnerWalletAddress, accessCode: null, isFinalized,
+        ipfsURL, poolDescription, isAiResolver, version,
+        tradingModel: "OrderBook",
+        token: { tokenAddress, tokenSymbol, tokenDecimals, tokenName, tokenLogo }
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="findPoolFallback — POST /pools/find-pool-fallback">
+    ```typescript
+    findPoolFallback(params: FindPoolFallbackParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param             | Type                       |
+    | ----------------- | -------------------------- |
+    | `question`        | `string`                   |
+    | `isPrivate`       | `boolean`                  |
+    | `poolDescription` | `string?`                  |
+    | `options`         | `{ optionName: string }[]` |
+    | `startDate`       | `string`                   |
+    | `endDate`         | `string`                   |
+    | `tags`            | `string \| string[]?`      |
+
+    Auth required. Looks up a pool by its creation metadata — a fallback for
+    when you created a market on-chain but haven't got its backend `_id` yet
+    (e.g. the creation webhook raced your read).
+  </Accordion>
+</AccordionGroup>
+
+## Private-pool access
+
+<AccordionGroup>
+  <Accordion title="accessPool — GET /pools/access-pool/{poolId}/{accessCode}">
+    ```typescript
+    accessPool(params: { poolId: string; accessCode: string }, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Redeems an access code to view a private pool. Both values travel in the
+    URL path.
+  </Accordion>
+
+  <Accordion title="verifyAccessCode — POST /pools/verify-access-code">
+    ```typescript
+    verifyAccessCode(params: VerifyAccessCodeParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param        | Type     |
+    | ------------ | -------- |
+    | `poolId`     | `string` |
+    | `accessCode` | `string` |
+
+    Checks a code without redeeming it (JSON body, unlike `accessPool`).
+  </Accordion>
+</AccordionGroup>
+
+## Creator & participation stats
+
+<AccordionGroup>
+  <Accordion title="getPoolListingByCreator — GET /pools/pool-listing-by-creator (auth required)">
+    ```typescript
+    getPoolListingByCreator(params: PoolListingByCreatorParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type                               | Notes                                          |
+    | -------- | ---------------------------------- | ---------------------------------------------- |
+    | `limit`  | `number`                           | **Required** (not optional like most listings) |
+    | `offset` | `number`                           | **Required**                                   |
+    | `filter` | `'privatePools' \| 'publicPools'?` | Omit for both                                  |
+
+    Lists pools created by the *authenticated* user — there is no way to pass a
+    different creator id.
+
+    ```typescript title="getPoolListingByCreator — response (empty account)"
+    {
+      statusCode: 200,
+      message: "Pools list retrieved successfully",
+      data: {
+        pools: [],      // pool documents when non-empty
+        count: 0,
+        pages: 0
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getPoolTotalParticipants — GET /pools/pool-total-participants?poolId=…">
+    ```typescript
+    getPoolTotalParticipants(params: PoolTotalParticipantsParams, accessToken?: string): Promise<ApiResponse<{ totalParticipants: number }>>
+    ```
+
+    | Param    | Type     |
+    | -------- | -------- |
+    | `poolId` | `string` |
+
+    ```typescript title="getPoolTotalParticipants — response"
+    {
+      statusCode: 200,
+      message: "Pool participants retrieved successfully.",
+      data: { totalParticipants: 1 }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getTotalPoolsByUser — GET /pools/total-pools-created-by-user (auth required)">
+    ```typescript
+    getTotalPoolsByUser(accessToken: string): Promise<ApiResponse<{ totalPoolsCreated: number }>>
+    ```
+
+    Count of pools created by the authenticated user. Note the method name is
+    `getTotalPoolsByUser` (not `getTotalPoolsCreatedByUser`).
+
+    The wire matches the type here: `data: { totalPoolsCreated: 0 }` with
+    message `"Pools created by this user retrieved successfully."`
+  </Accordion>
+
+  <Accordion title="getTotalPredictionsByUser — GET /pools/total-predictions-by-user (auth required)">
+    ```typescript
+    getTotalPredictionsByUser(accessToken: string): Promise<ApiResponse<{ totalPredictions: number }>>
+    ```
+
+    Count of predictions (positions entered) by the authenticated user.
+
+    ```typescript title="getTotalPredictionsByUser — response (empty account)"
+    {
+      statusCode: 200,
+      message: "Total predictions by user retrieved successfully.",
+      data: { totalPoolsInvested: 0 }
+    }
+    ```
+
+    The TypeScript return type says `{ totalPredictions }`, but the live backend
+    returns `{ totalPoolsInvested }` — the typed field does not exist on the
+    wire (same class of mismatch as `getAllPoolsCount`, a Rain-side SDK-type /
+    backend-field bug). Read `data.totalPoolsInvested` through a loose
+    `ApiResponse<unknown>` view.
+  </Accordion>
+</AccordionGroup>
+
+## Resolution & pool management
+
+<AccordionGroup>
+  <Accordion title="getPoolResolutionHistory — GET /pools/get-pool-resolution-history/{poolId}/{subPool}">
+    ```typescript
+    getPoolResolutionHistory(params: { poolId: string; subPool: string }, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    <Warning>
+      `subPool` is the sub-pool's Mongo **document `_id`** (24-hex string from
+      `pool.subPools[n]._id`) — **not** the 1-based `subPoolIndex`. Passing the
+      numeric index does not return an empty result: the endpoint rejects it and
+      the SDK **throws** `API error (400): "subPool" length must be 24 characters
+            long`. See
+      [Disputes & appeals](/For-Developers/Rain-SDK/Disputes-Appeals#resolution-history).
+    </Warning>
+
+    ```typescript title="getPoolResolutionHistory — response"
+    {
+      statusCode: 200,
+      message: "Pool resolution History fetched successfully",
+      data: [
+        {
+          resolutionRound: 0,
+          events: [
+            {
+              type: "resolution",
+              stage: "disputed",           // resolution stage this event belongs to
+              winnerOption: {
+                optionName: "No",
+                choiceIndex: 2,
+                optionId: "6a60c9487ccdd76caf4c8bdf",
+                decidedBy: "lex",          // "lex" = AI adjudicator
+                createdAt: "2026-07-22T13:57:08.180Z"
+              },
+              explanation: "<h2>Decision Rendered: No</h2>…",  // HTML
+              createdAt: "2026-07-22T13:57:08.180Z",
+              resolutionRound: 0,
+              winnerProposer: {}
+            }
+          ]
+        }
+      ]
+    }
+    ```
+
+    One entry per `resolutionRound`, each with its `events[]` timeline
+    (proposals, disputes, resolutions). See
+    [Disputes & appeals](/For-Developers/Rain-SDK/Disputes-Appeals) for the lifecycle.
+  </Accordion>
+
+  <Accordion title="updatePoolResolutionTime — POST /pools/update-pool-resolution-time (auth required)">
+    ```typescript
+    updatePoolResolutionTime(params: UpdatePoolResolutionTimeParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param            | Type      |
+    | ---------------- | --------- |
+    | `poolId`         | `string`  |
+    | `resolutionTime` | `string?` |
+
+    Backend-side counterpart to extending a market's timing. For the on-chain
+    extension itself see `buildExtendTimeTx` in
+    [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market).
+  </Accordion>
+
+  <Accordion title="updateStreaming — POST /pools/update-streaming (auth required)">
+    ```typescript
+    updateStreaming(params: UpdateStreamingParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param              | Type                | Notes                           |
+    | ------------------ | ------------------- | ------------------------------- |
+    | `poolId`           | `string`            |                                 |
+    | `action`           | `'start' \| 'stop'` |                                 |
+    | `videoStreamingID` | `string?`           | Stream identifier when starting |
+
+    Starts/stops a live video stream attached to a pool. Stream state changes are
+    pushed to socket subscribers via `onStreamingStatusChanged`.
+  </Accordion>
+
+  <Accordion title="signOraclesExtendTime — GET /pools/sign-oracles-extend-time (auth required)">
+    ```typescript
+    signOraclesExtendTime(params: SignOraclesExtendTimeParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param             | Type     |
+    | ----------------- | -------- |
+    | `contractAddress` | `string` |
+    | `walletAddress`   | `string` |
+
+    Requests the backend's oracle signature authorizing an extend-time
+    operation for the given market and wallet — used together with
+    `buildExtendTimeTx`.
+
+    Typed as `ApiResponse<unknown>`, but the live response is concrete:
+
+    ```typescript title="signOraclesExtendTime — response"
+    {
+      statusCode: 200,
+      message: "Get Sign successfully",
+      data: {
+        walletAddress: "0x931830cd…",   // echoes the address you passed
+        signature: "0x…",               // 65-byte hex
+        epoch: 1784755882               // unix seconds — the backend-chosen new end time
+      }
+    }
+    ```
+
+    Pass `data.signature` and `data.epoch` straight into `buildExtendTimeTx` as
+    `signature` and `newEndTime` — see
+    [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market#extending-resolution-time).
+  </Accordion>
+</AccordionGroup>

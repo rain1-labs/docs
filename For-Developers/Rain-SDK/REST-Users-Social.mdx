@@ -1,0 +1,584 @@
+---
+title: "API: Users and Social"
+description: "Profiles, comments, follows, reviews, bookmarks, notifications, points"
+---
+
+The social surface: user profiles, comments, follows, pool reviews,
+bookmarks, notifications and the points program. Auth conventions and the
+response envelope are covered in the [REST overview](/For-Developers/Rain-SDK/API-Reference);
+tokens come from [`rain.login(...)`](/For-Developers/Rain-SDK/Authentication).
+
+Watch the pagination split on this page: comments use `limit`/`offset`,
+while follows, bookmarks and notifications use `page`/`limit`.
+
+## Users
+
+<AccordionGroup>
+  <Accordion title="findUserByWalletAddress — GET /users/find-user-by-wallet-address?walletAddress=… (auth required — despite the optional-token signature)">
+    ```typescript
+    findUserByWalletAddress(params: { walletAddress: string }, accessToken?: string): Promise<ApiResponse<UserProfile>>
+    ```
+
+    Looks up a profile by wallet address. Typed return is `UserProfile`:
+
+    ```typescript title="UserProfile (dist/api/types.d.ts)"
+    interface UserProfile {
+      _id: string;
+      walletAddress: string;
+      name?: string;
+      bio?: string;
+      profilePic?: string;
+      twitterLink?: string;
+      instagramLink?: string;
+      discordLink?: string;
+      telegramLink?: string;
+      facebookLink?: string;
+      createdAt?: string;
+      updatedAt?: string;
+    }
+    ```
+
+    <Warning>
+      **Auth is required despite the optional-token signature** — a Rain-side SDK
+      signature bug. Tokenless calls throw
+
+      ```text
+      API error (401): {"statusCode":401,"message":"No auth token","details":{"reason":"Error"}}
+      ```
+
+      Always pass an `accessToken`.
+    </Warning>
+
+    With a token: message `"User retrieved successfully"`,
+    `data` = the full user document — the same extra fields beyond the
+    `UserProfile` type that `getUserProfile` returns (`_id`, `walletAddress`,
+    `eoaWalletAddress`, `referredBy`, `isSuccessfullyOnboarded`,
+    `followedTwitter`, `riskMarketDisclaimer`, `santaReward`, `createdAt`,
+    `updatedAt`, `__v`).
+  </Accordion>
+
+  <Accordion title="getUserProfile — GET /users/user-profile (auth required)">
+    ```typescript
+    getUserProfile(accessToken: string): Promise<ApiResponse<UserProfile>>
+    ```
+
+    Your own profile. The live response carries more fields than the
+    `UserProfile` type declares:
+
+    ```typescript title="getUserProfile — response"
+    {
+      statusCode: 200,
+      message: "User profile retrive successfully.",   // sic
+      data: {
+        _id: "6a6106ab7ccdd76caf63b2d4",
+        walletAddress: "0x2ad1…2748",
+        eoaWalletAddress: "0x2ad1…2748",
+        referredBy: "",
+        isSuccessfullyOnboarded: boolean,
+        followedTwitter: boolean,
+        riskMarketDisclaimer: boolean,
+        santaReward: boolean,
+        createdAt: "2026-07-22T18:06:35.803Z",
+        updatedAt: "2026-07-22T18:06:35.803Z"
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="updateUserProfile — PATCH /users/user-profile-update (auth required)">
+    ```typescript
+    updateUserProfile(params: UserProfileUpdateParams, accessToken: string): Promise<ApiResponse<UserProfile>>
+    ```
+
+    All fields optional — send only what changes:
+
+    | Param                                                                         | Type      |
+    | ----------------------------------------------------------------------------- | --------- |
+    | `name`, `bio`, `profilePic`                                                   | `string?` |
+    | `twitterLink`, `instagramLink`, `discordLink`, `telegramLink`, `facebookLink` | `string?` |
+  </Accordion>
+
+  <Accordion title="viewUserProfile — GET /users/view-user-profile/{userId}">
+    ```typescript
+    viewUserProfile(params: { userId: string }, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    The public profile page payload — far more than a profile. One call returns
+    the user document plus PnL, created markets, volume, open interest and a
+    prediction track record:
+
+    ```typescript title="viewUserProfile — response (trimmed)"
+    {
+      statusCode: 200,
+      message: "User profile fetched successfully.",
+      data: {
+        userProfile: { _id, walletAddress, eoaWalletAddress, referredBy,
+                       isSuccessfullyOnboarded, followedTwitter, /* … */ },
+        userPnl: {
+          totalEnterInvestment: 409523809,
+          totalExitInvestment: 38095235,
+          totalClaimed: 0, totalClaimedFee: 0,
+          pnl: 0,
+          pendingInvestmentUSD: 371428574,
+          claimableCount: 4,
+          userId, totalInvestment: 371428574
+        },
+        userCreatedMarkets: {
+          pools: [ /* full pool documents incl. subPools */ ],
+          count: 4, pages: 1
+        },
+        userTotalVolumeResult: { totalVolume: 447619044 },
+        userOpenInterest: { userId, totalOpenInterest: 380952382 },
+        trackRecord: {
+          summary: {
+            resolvedPositions: 1, wins: 1, losses: 0,
+            accuracy: 1,
+            edge: 0.5,
+            avgEntryPrice: 0.5,
+            brierScore: 0.25,
+            wilsonLowerBound: 0.20654329147389294
+          },
+          positions: [
+            {
+              pool, subPool, subPoolIndex: 1,
+              market: "Will it rain in Israel on July 20, 2026?",
+              side: 2, optionName: "No",
+              entryPrice: 0.5,
+              outcome: "won",
+              brier: 0.25,
+              entryAt, resolvedAt
+            }
+          ],
+          total: 1
+        }
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getUserHistory — GET /users/get-user-history (auth required)">
+    ```typescript
+    getUserHistory(params: UserHistoryParams, accessToken: string): Promise<ApiResponse<UserHistoryResponse>>
+    ```
+
+    | Param    | Type      |
+    | -------- | --------- |
+    | `limit`  | `number?` |
+    | `offset` | `number?` |
+
+    **No envelope.** Despite the `ApiResponse` return type, the live response is
+    the raw payload — no `statusCode`/`message` wrapper:
+
+    ```typescript title="getUserHistory — response (empty account)"
+    {
+      totalPoints: 0,
+      followedTwitter: boolean,
+      history: [],   // UserHistoryItem[]: { action, poolQuestion?, poolToken?, optionName?, amount?, txHash?, createdAt? }
+      pagination: {
+        total: 0,
+        offset: 1,   // echoes as 1 even when offset was not sent
+        limit: 5,
+        totalPages: 0
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getUsersTotalCount — GET /users/users-total-count">
+    ```typescript
+    getUsersTotalCount(): Promise<ApiResponse<{ totalUsers: number }>>
+    ```
+
+    The only REST method with no arguments at all (no params, no token).
+
+    ```typescript title="getUsersTotalCount — response"
+    {
+      statusCode: 200,
+      message: "Total user count fetched successfully",
+      data: { totalUsers: 174 }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="removeUserProfilePic — PATCH /users/remove-user-profile-pic (auth required)">
+    ```typescript
+    removeUserProfilePic(accessToken: string): Promise<ApiResponse<UserProfile>>
+    ```
+
+    Clears your profile picture.
+  </Accordion>
+
+  <Accordion title="checkTokenExpiration — GET /users/check-token-expiration?token=… (token as query param)">
+    ```typescript
+    checkTokenExpiration(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Cheap token-validity probe. Note `isExpired` sits at the top level, beside
+    the envelope:
+
+    ```typescript title="checkTokenExpiration — response"
+    {
+      statusCode: 200,
+      message: "Token is valid",
+      isExpired: boolean
+    }
+    ```
+
+    Unlike every other endpoint, the SDK passes the JWT as a
+    `?token=` query parameter, not a Bearer header — the Authorization header
+    is ignored here. A Bearer-only request 401s with
+    `{ statusCode: 401, message: "Token not provided", isExpired: true }`
+    (the `isExpired` flag is present even on the 401, so the error itself is
+    probe-usable).
+
+    <Warning>
+      Because the token travels in the URL, it can end up in server, proxy and
+      access logs — a Rain-side security smell. Avoid calling this endpoint
+      through logging intermediaries you don't control.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+## Comments
+
+<AccordionGroup>
+  <Accordion title="createComment — POST /comments/create-comment (auth required)">
+    ```typescript
+    createComment(params: CreateCommentParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param             | Type      | Notes                    |
+    | ----------------- | --------- | ------------------------ |
+    | `comment`         | `string`  |                          |
+    | `poolId`          | `string`  |                          |
+    | `parentCommentId` | `string?` | Set for threaded replies |
+  </Accordion>
+
+  <Accordion title="getCommentsListing — GET /comments/comments-listing">
+    ```typescript
+    getCommentsListing(params: CommentsListingParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type      |
+    | -------- | --------- |
+    | `poolId` | `string`  |
+    | `limit`  | `number?` |
+    | `offset` | `number?` |
+
+    ```typescript title="getCommentsListing — response (no comments)"
+    {
+      statusCode: 200,
+      message: "No comments found",
+      data: {
+        comments: [],
+        count: 0
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="updateComment — PUT /comments/update-comment/{commentId} (auth required)">
+    ```typescript
+    updateComment(params: UpdateCommentParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param       | Type     |
+    | ----------- | -------- |
+    | `commentId` | `string` |
+    | `comment`   | `string` |
+  </Accordion>
+
+  <Accordion title="likeComment / unlikeComment — POST /comments/like/{commentId}, /comments/unlike/{commentId} (auth required)">
+    ```typescript
+    likeComment(params: { commentId: string }, accessToken: string): Promise<ApiResponse<unknown>>
+    unlikeComment(params: { commentId: string }, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Separate like/unlike endpoints — not a toggle (unlike bookmarks and
+    follows, which do toggle).
+  </Accordion>
+
+  <Accordion title="getCommentsCount — GET /comments/comments-count?poolId=…">
+    ```typescript
+    getCommentsCount(params: CommentCountParams, accessToken?: string): Promise<ApiResponse<{ poolId: string; count: number }>>
+    ```
+
+    ```typescript title="getCommentsCount — response"
+    {
+      statusCode: 200,
+      message: "Comment count retrieved successfully",
+      data: { poolId: "6a60c9487ccdd76caf4c8bdb", count: 0 }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Follow
+
+<AccordionGroup>
+  <Accordion title="toggleFollow — POST /follow/toggle/{userId} (auth required)">
+    ```typescript
+    toggleFollow(params: FollowToggleParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Follows if not following, unfollows if already following — one endpoint for
+    both.
+  </Accordion>
+
+  <Accordion title="checkFollow — GET /follow/check/{userId} (auth required)">
+    ```typescript
+    checkFollow(params: FollowCheckParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    ```typescript title="checkFollow — response"
+    {
+      statusCode: 200,
+      message: "Follow status checked successfully",
+      data: { isFollowing: boolean }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getFollowers / getFollowing — GET /follow/followers/{userId}, /follow/following/{userId}">
+    ```typescript
+    getFollowers(params: FollowListParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    getFollowing(params: FollowListParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type      | Notes                                 |
+    | -------- | --------- | ------------------------------------- |
+    | `userId` | `string`  | Path param                            |
+    | `page`   | `number?` | **page/limit** pagination, not offset |
+    | `limit`  | `number?` |                                       |
+
+    ```typescript title="getFollowers — response (empty)"
+    {
+      statusCode: 200,
+      message: "Followers fetched successfully",
+      data: {
+        followers: [],    // getFollowing returns `following: []` instead
+        total: 0,
+        page: 1,
+        pages: 0,
+        hasMore: boolean
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getFollowStats — GET /follow/stats/{userId}">
+    ```typescript
+    getFollowStats(params: FollowStatsParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    ```typescript title="getFollowStats — response"
+    {
+      statusCode: 200,
+      message: "Follow stats fetched successfully",
+      data: { followersCount: 0, followingCount: 0 }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Pool reviews
+
+<AccordionGroup>
+  <Accordion title="addReview — POST /pool-reviews/add-review (auth required)">
+    ```typescript
+    addReview(params: AddReviewParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type      |
+    | -------- | --------- |
+    | `poolId` | `string`  |
+    | `rating` | `number`  |
+    | `review` | `string?` |
+  </Accordion>
+
+  <Accordion title="getUserReviews — GET /pool-reviews/user-reviews (auth required, accessToken only)">
+    ```typescript
+    getUserReviews(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Takes **only** the token — reviews are always scoped to the authenticated
+    user; you cannot query another user's reviews.
+
+    ```typescript title="getUserReviews — response (empty)"
+    {
+      statusCode: 200,
+      message: "User reviews retrieved successfully",
+      data: []
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getPoolsByCreatorReviews — GET /pool-reviews/pools-by-creator (auth required, accessToken only)">
+    ```typescript
+    getPoolsByCreatorReviews(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Reviews on pools *created by* the authenticated user — again token-only, no
+    params.
+
+    This endpoint has been observed returning `{ statusCode: 200, message:
+        "Internal server error" }` — an HTTP 200 wrapping a backend failure, with
+    no `data`. Guard for a missing `data` field on this endpoint.
+  </Accordion>
+</AccordionGroup>
+
+## Bookmarks
+
+<AccordionGroup>
+  <Accordion title="toggleBookmark — POST /bookmarks/toggle/{poolId} (auth required)">
+    ```typescript
+    toggleBookmark(params: ToggleBookmarkParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Bookmark/unbookmark in one call.
+  </Accordion>
+
+  <Accordion title="getBookmarks — GET /bookmarks (auth required)">
+    ```typescript
+    getBookmarks(params: GetBookmarksParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param   | Type      | Notes                     |
+    | ------- | --------- | ------------------------- |
+    | `page`  | `number?` | **page/limit** pagination |
+    | `limit` | `number?` |                           |
+
+    ```typescript title="getBookmarks — response (empty)"
+    {
+      statusCode: 200,
+      message: "Bookmarked markets fetched successfully",
+      data: {
+        markets: [],    // pool documents when non-empty
+        total: 0,
+        page: 1,
+        pages: 0,
+        hasMore: boolean
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="checkBookmark — GET /bookmarks/check/{poolId} (auth required)">
+    ```typescript
+    checkBookmark(params: CheckBookmarkParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    ```typescript title="checkBookmark — response"
+    {
+      statusCode: 200,
+      message: "Bookmark status checked successfully",
+      data: { isBookmarked: boolean }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Notifications
+
+<AccordionGroup>
+  <Accordion title="getNotifications — GET /notifications/get-notifications (auth required)">
+    ```typescript
+    getNotifications(params: GetNotificationsParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type                           | Notes                                        |
+    | -------- | ------------------------------ | -------------------------------------------- |
+    | `page`   | `number?`                      | **page/limit/status** (not `limit`/`offset`) |
+    | `limit`  | `number?`                      |                                              |
+    | `status` | `'all' \| 'unread' \| 'read'?` |                                              |
+
+    ```typescript title="getNotifications — response (empty)"
+    {
+      statusCode: 200,
+      message: "Notifications fetched successfully",
+      data: {
+        notifications: [],
+        unreadCount: 0,
+        total: 0,
+        page: 1,
+        pages: 0
+      }
+    }
+    ```
+
+    Real-time delivery of new notifications is available over the socket
+    (`onNotifications(userId, cb)`) — see [Real-time](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).
+  </Accordion>
+
+  <Accordion title="markNotificationAsRead / markAllNotificationsAsRead — POST /notifications/mark-notification-as-read, /notifications/mark-all-as-read (auth required)">
+    ```typescript
+    markNotificationAsRead(params: { id: string }, accessToken: string): Promise<ApiResponse<unknown>>
+    markAllNotificationsAsRead(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    `id` is the notification's Mongo `_id`.
+  </Accordion>
+</AccordionGroup>
+
+## Points
+
+<AccordionGroup>
+  <Accordion title="addUserPoints — POST /points/add-user-points (auth required)">
+    ```typescript
+    addUserPoints(params: AddUserPointsParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param             | Type              | Notes                                                                                                    |
+    | ----------------- | ----------------- | -------------------------------------------------------------------------------------------------------- |
+    | `eventType`       | `PointsEventType` | `'deposit' \| 'withdraw' \| 'trade' \| 'add_liquidity' \| 'open_market' \| 'invite' \| 'follow_twitter'` |
+    | `value`           | `number`          |                                                                                                          |
+    | `points`          | `number`          |                                                                                                          |
+    | `transactionHash` | `string`          |                                                                                                          |
+  </Accordion>
+
+  <Accordion title="getUserPoints — GET /points/get-user-points (auth required)">
+    ```typescript
+    getUserPoints(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    **No envelope** — raw payload, like `getUserHistory`:
+
+    ```typescript title="getUserPoints — response (empty account)"
+    {
+      totalPoints: 0,
+      followedTwitter: boolean,
+      history: []
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="userSuccessfulOnboarding — POST /points/user-succesfull-onboarding (auth required)">
+    ```typescript
+    userSuccessfulOnboarding(params: UserOnboardingParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param       | Type       |
+    | ----------- | ---------- |
+    | `points`    | `number`   |
+    | `value`     | `number`   |
+    | `eventType` | `'invite'` |
+
+    The endpoint path is misspelled **on the wire**:
+    `/points/user-succesfull-onboarding` (one "s" in "succes", double "l").
+    This is part of the deployed API — do not "fix" the spelling if you call it
+    directly.
+  </Accordion>
+
+  <Accordion title="getUserPointsGraph — GET /points/get-user-points-graph (auth required)">
+    ```typescript
+    getUserPointsGraph(params: PointsGraphParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param   | Type                                   |
+    | ------- | -------------------------------------- |
+    | `range` | `'day' \| 'week' \| 'month' \| 'all'?` |
+
+    For an account with no points: a raw `[]` — a bare
+    array with no envelope. Item shape unverified.
+  </Accordion>
+</AccordionGroup>

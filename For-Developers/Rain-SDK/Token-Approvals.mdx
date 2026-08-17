@@ -1,0 +1,116 @@
+---
+title: "Token Approvals"
+description: "How ERC-20 allowances work in the SDK: buildApprovalTx and getTokenAllowance"
+---
+
+Every base-token spend on Rain — providing liquidity, buying option shares,
+splitting collateral, posting a dispute bond — is an ERC-20 transfer that the
+market contract pulls from you, so it needs an **allowance** first. This page
+covers how the SDK handles those allowances, when you have to think about them,
+and the two primitives you can drop down to when you do.
+
+## Approvals are handled for you
+
+Most of the time you never build an approval yourself. Every builder that spends
+your tokens checks the current allowance on the market's `baseToken` and, if it
+is insufficient, **prepends an exact-amount approval** as index `0` of the
+returned `RawTransaction[]`:
+
+* `buildCreateMarketTx`
+* `buildEnterOptionTx`
+* `buildAddLiquidityTx`
+* `buildSplitTx`
+* `buildPlaceBuyOrderTx`
+* `buildOpenDisputeTx`
+* `buildClosePoolAITx` / `buildClosePoolManualTx` (approval for the resolver bond)
+
+When an approval is included, **send the array in order** and wait for the
+approval to confirm before sending the main transaction. Builders that don't
+move tokens — selling shares, merging, placing sell orders (shares are escrowed,
+not tokens), claiming — never include one. See [Architecture](/For-Developers/Rain-SDK/Architecture#the-rawtransaction-flow)
+for the full sync/async breakdown.
+
+## No infinite approvals
+
+Since v2.0.0 the SDK **never issues an infinite (`type(uint256).max`) approval**.
+Every auto-prepended approval is for the exact amount the operation requires, and
+`buildApprovalTx` forces you to pass an explicit `amount`. This is deliberate: it
+keeps [smart-account](/For-Developers/Rain-SDK/Account-Abstraction) session-key spending caps
+meaningful, so a leaked session key can't drain more than a single operation's
+worth of tokens.
+
+The practical cost is one approval transaction per spend (rather than approving
+once and trading many times). With [`RainAA`](/For-Developers/Rain-SDK/Account-Abstraction) the
+approval and the main call are both gas-sponsored and popup-free, so the extra
+transaction is invisible to the user.
+
+## getTokenAllowance
+
+Read the current allowance an `owner` has granted a `spender` on a token:
+
+```typescript title="signature.ts"
+getTokenAllowance(params: {
+  tokenAddress: `0x${string}`;
+  owner: `0x${string}`;
+  spender: `0x${string}`;
+}): Promise<bigint>
+```
+
+```typescript title="check-allowance.ts"
+const rain = new Rain({ environment: 'development' });
+const config = rain.getEnvironmentConfig();
+
+const allowance = await rain.getTokenAllowance({
+  tokenAddress: config.tokens.usdt.address,
+  owner: '0xYourWallet',
+  spender: '0xMarketContract', // whoever will pull the tokens
+});
+
+console.log(allowance); // bigint, in the token's base units
+```
+
+The result is a `bigint` in the token's smallest unit (USDT 6 decimals, RAIN 18).
+Use it to decide whether you even need to prompt for an approval, or to display
+the current allowance in a UI.
+
+## buildApprovalTx
+
+Build a raw ERC-20 `approve` transaction yourself. This is synchronous — it only
+encodes calldata and returns a single `RawTransaction`:
+
+```typescript title="signature.ts"
+buildApprovalTx(params: {
+  tokenAddress: `0x${string}`;
+  spender: `0x${string}`;
+  amount: bigint;
+}): RawTransaction
+```
+
+```typescript title="approve.ts"
+const tx = rain.buildApprovalTx({
+  tokenAddress: config.tokens.usdt.address,
+  spender: '0xMarketContract',
+  amount: 100_000_000n, // 100 USDT (6 decimals) — an exact amount, never infinite
+});
+
+// execute with RainAA, viem, or ethers
+const hash = await rainAA.sendTransaction(tx);
+```
+
+You rarely need this directly, because the builders above prepend their own
+approvals. Reach for it when you are executing a bare on-chain call that the SDK
+doesn't wrap, or when you want to stage an approval ahead of time.
+
+<Warning>
+  `amount` is required and there is no infinite-approval helper. If you approve
+  less than the operation needs, the main transaction reverts when it tries to pull
+  the shortfall; approve at least the exact spend (the auto-prepended approvals
+  compute this for you, including per-option fees on market creation — see
+  [Market fees](/For-Developers/Rain-SDK/Creating-a-Market#market-fees)).
+</Warning>
+
+## Related pages
+
+* [Architecture](/For-Developers/Rain-SDK/Architecture#the-rawtransaction-flow) — the `RawTransaction[]` approval-first pattern
+* [Creating a market](/For-Developers/Rain-SDK/Creating-a-Market#market-fees) — how create-market approval amounts are computed
+* [Smart accounts](/For-Developers/Rain-SDK/Account-Abstraction) — session-key spending caps and gasless approvals

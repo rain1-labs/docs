@@ -1,45 +1,103 @@
 ---
-title: "Environments & Configuration"
-description: "Set up your application for development, testing, or production."
+title: "Environments and Configuration"
+description: "development, stage and production: API hosts, factories, tokens"
 ---
 
-When initializing the Rain class, your configuration dictates which endpoints and contract addresses the SDK interacts with.
+The SDK ships three built-in environments, all on **Arbitrum One**. You pick one when constructing `Rain`:
 
-## Environment Addresses
+```typescript title="choose-environment.ts"
+import { Rain } from 'rain-sdk-v2';
 
-The SDK automatically selects the correct Factory Address and API endpoint based on your chosen environment.
+const rain = new Rain({ environment: 'production' });
+// default is 'development' if you pass nothing
+```
 
-| Environment | API Endpoint      | Factory Address                            |
-| :---------- | :---------------- | :----------------------------------------- |
-| development | dev-api.rain.one  | 0x148DA7F2039B2B00633AC2ab566f59C8a4C86313 |
-| staging     | stg-api.rain.one  | 0x6109c9f28FE3Ad84c51368f7Ef2d487ca020c561 |
-| production  | prod-api.rain.one | 0xccCB3C03D9355B01883779EF15C1Be09cf3623F1 |
+## Environment table
 
-You will also frequently interact with the standard base token, which is Arbitrum USDT (0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9) using 6 decimals.
+| Environment             | API URL                      | Market factory                               | Dispute timer |
+| ----------------------- | ---------------------------- | -------------------------------------------- | ------------- |
+| `development` (default) | `https://dev2-api.rain.one`  | `0xbbDd9F2436d3F2e88588c6d28630557e8066f02f` | 300 s (5 min) |
+| `stage`                 | `https://stg2-api.rain.one`  | `0x16ccF044f8AE910888d96e9cae6ba22AFEDE628d` | 300 s (5 min) |
+| `production`            | `https://prod2-api.rain.one` | `0x38B3Ba1ee001E6785224E31b3031ae96CA06C677` | 7200 s (2 h)  |
 
-## Full Configuration Options
+The dispute timer (`dispute_initial_timer`) is the **initial oracle resolution duration** baked into every market this environment creates — 5 minutes on dev/stage for fast iteration, 2 hours in production. It is *not* the [dispute window](/For-Developers/Rain-SDK/Disputes-Appeals#the-dispute-window), which is a separate on-chain constant per market — read that one with `getDisputeWindow()`.
 
-To access all features, including WebSockets and Subgraph analytics, you can expand your initial configuration.
+## Tokens
 
-```typescript
+Each environment configures two trading tokens. Note that development uses a **mock USDT** at a different address:
+
+| Token | Environment        | Address                                      | Symbol  | Decimals |
+| ----- | ------------------ | -------------------------------------------- | ------- | -------- |
+| USDT  | development        | `0xCa4f77A38d8552Dd1D5E44e890173921B67725F4` | `USDTm` | 6        |
+| USDT  | stage + production | `0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9` | `USD₮0` | 6        |
+| RAIN  | development        | `0x43976a124e6834b541840Ce741243dAD3dd538DA` | `RAIN`  | 18       |
+| RAIN  | stage + production | `0x25118290e6A5f4139381D072181157035864099d` | `RAIN`  | 18       |
+
+The oracle fee actually charged when creating a market is read **on-chain from the market factory** — on development it currently reads `0n`. Each token config also carries an `oracle_fixed_fee_per_option` constant of $1 per option in the token's base units (see below), but no SDK code path reads it — it reflects the protocol's intended $1 design, not the number in effect. See [Market fees](/For-Developers/Rain-SDK/Creating-a-Market#market-fees).
+
+`getTokenPrice` only serves whitelisted tokens — for anything else it throws a 404 with `{"msg":"Token not found in whitelist"}`. The dev mock USDT (`USDTm`) is **not** whitelisted.
+
+## Reading the config at runtime
+
+`getEnvironmentConfig()` returns the active environment's full configuration. The config for a `development` instance:
+
+```typescript title="get-environment-config.ts"
+const cfg = rain.getEnvironmentConfig();
+// {
+//   apiUrl: 'https://dev2-api.rain.one',
+//   market_factory_address: '0xbbDd9F2436d3F2e88588c6d28630557e8066f02f',
+//   dispute_initial_timer: 300,
+//   tokens: {
+//     usdt: {
+//       address: '0xCa4f77A38d8552Dd1D5E44e890173921B67725F4',
+//       symbol: 'USDTm',
+//       decimals: 6,
+//       oracle_fixed_fee_per_option: 1000000n,              // $1 in 6-decimal USDT
+//     },
+//     rain: {
+//       address: '0x43976a124e6834b541840Ce741243dAD3dd538DA',
+//       symbol: 'RAIN',
+//       decimals: 18,
+//       oracle_fixed_fee_per_option: 1000000000000000000n,  // $1 in 18-decimal RAIN
+//     },
+//   },
+// }
+```
+
+`getTokenConfig(tokenAddress)` looks a single token up by address in the active environment, returning a `TokenConfig` (`{ address, symbol, decimals, oracle_fixed_fee_per_option }`) or `null` if the address isn't one of the environment's tokens:
+
+```typescript title="get-token-config.ts"
+const usdt = rain.getTokenConfig('0xCa4f77A38d8552Dd1D5E44e890173921B67725F4');
+// { address: '0xCa4f…', symbol: 'USDTm', decimals: 6, oracle_fixed_fee_per_option: 1000000n }
+
+const decimals = usdt?.decimals ?? 6; // use this instead of hardcoding decimals
+```
+
+## RPC selection
+
+<Warning>
+  If you don't pass `rpcUrl`, the constructor picks a **random public Arbitrum RPC** for that instance. Public RPCs rate-limit and vary in reliability — pass your own endpoint (Alchemy, Infura, a self-hosted node, …) in production.
+</Warning>
+
+```typescript title="custom-rpc.ts"
 const rain = new Rain({
-  environment: 'development',         // 'development' | 'staging' | 'production'
-  rpcUrl: 'https://...',              // Optional, defaults to public Arbitrum RPCs
-  wsRpcUrl: 'wss://...',              // Required for subscribeToMarketEvents / subscribePriceUpdates
-  subgraphUrl: 'https://...',         // Required for transaction history / price history / analytics
-  subgraphApiKey: '...',              // Optional, TheGraph API key
-  wsReconnect: { attempts: 5, delay: 1000 },  // Optional, WebSocket auto-reconnect
+  environment: 'production',
+  rpcUrl: 'https://arb-mainnet.g.alchemy.com/v2/YOUR_KEY',
 });
 ```
 
-## Data Sources
+The `rpcUrl` is used by all on-chain reads and by transaction builders that read chain state while building.
 
-The SDK reads from three sources depending on the method:
+## Overriding the API URL
 
-| Source   | Used by                                                                                       | Config                           |
-| :------- | :-------------------------------------------------------------------------------------------- | :------------------------------- |
-| Rain API | `getPublicMarkets`, `getMarketDetails` (partial), <br />`buildClaimTx`, `buildCreateMarketTx` | `environment` (auto)             |
-| On-chain | `getMarketPrices`, `getMarketVolume`, `getPositions`, <br />all tx builders                   | `rpcUrl` (auto-selected)         |
-| Subgraph | `getTransactions`, `getPriceHistory`, `getPnL`, <br />`getLeaderboard`                        | `subgraphUrl` + `subgraphApiKey` |
+`RainCoreConfig` also accepts an `apiUrl` override, which replaces the environment's REST base URL (useful for local backends or proxies):
 
-Methods that require the subgraph will throw if `subgraphUrl` is not configured.
+```typescript title="RainCoreConfig (types.d.ts)"
+interface RainCoreConfig {
+  environment?: 'development' | 'stage' | 'production';
+  rpcUrl?: string;
+  apiUrl?: string;
+}
+```
+
+The factory address, dispute timer, and token config still come from the selected `environment` — only the REST base URL changes. Point `RainSocket` at the same host you use for REST (e.g. `new RainSocket('https://dev2-api.rain.one')`).

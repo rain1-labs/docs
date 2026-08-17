@@ -1,65 +1,310 @@
 ---
 title: "Full Method Reference"
-description: "A complete directory of all available methods in the Rain SDK."
+description: "Every public method in one page"
 ---
 
-## Rain Class
+Every public member of the three classes, grouped by domain: [`Rain`](/For-Developers/Rain-SDK/Architecture)
+(126), [`RainAA`](/For-Developers/Rain-SDK/Account-Abstraction) (10), [`RainSocket`](/For-Developers/Rain-SDK/WebSockets-and-Live-Data) (38 public
+members in total — of which 32 are typed `on*` event helpers; the rest are the connection
+lifecycle and the generic `on`/`onGlobal`/`onChannel` subscriptions). Each heading links to
+the page that covers it properly; parameter shapes live there and in your editor.
 
-| Method                               | Returns                    | Async |
-| ------------------------------------ | -------------------------- | ----- |
-| **Market Queries**                   |                            |       |
-| `getPublicMarkets(params)`           | `Market[]`                 | Yes   |
-| `getMarketDetails(marketId)`         | `MarketDetails`            | Yes   |
-| `getMarketPrices(marketId)`          | `OptionPrice[]`            | Yes   |
-| `getMarketVolume(marketId)`          | `MarketVolume`             | Yes   |
-| `getMarketLiquidity(marketId)`       | `MarketLiquidity`          | Yes   |
-| `getMarketAddress(marketId)`         | `0x${string}`              | Yes   |
-| `getMarketId(marketAddress)`         | `string`                   | Yes   |
-| `getProtocolStats()`                 | `ProtocolStats`            | Yes   |
-| **Transaction Builders**             |                            |       |
-| `buildApprovalTx(params)`            | `RawTransaction`           | No    |
-| `buildCreateMarketTx(params)`        | `RawTransaction[]`         | Yes   |
-| `buildBuyOptionRawTx(params)`        | `RawTransaction`           | No    |
-| `buildLimitBuyOptionTx(params)`      | `RawTransaction`           | No    |
-| `buildSellOptionTx(params)`          | `RawTransaction`           | No    |
-| `buildCancelBuyOrdersTx(params)`     | `RawTransaction`           | No    |
-| `buildCancelSellOrdersTx(params)`    | `RawTransaction`           | No    |
-| `buildAddLiquidityTx(params)`        | `RawTransaction`           | No    |
-| `buildClaimTx(params)`               | `RawTransaction`           | Yes   |
-| `buildCloseMarketTx(params)`         | `RawTransaction`           | Yes   |
-| `buildChooseWinnerTx(params)`        | `RawTransaction`           | Yes   |
-| `buildResolveMarketTx(params)`       | `RawTransaction[]`         | Yes   |
-| `buildDepositToSmartAccountTx(p)`    | `RawTransaction`           | No    |
-| `buildWithdrawFromSmartAccountTx(p)` | `RawTransaction`           | No    |
-| **Positions**                        |                            |       |
-| `getPositions(address)`              | `PositionsResult`          | Yes   |
-| `getPositionByMarket(addr, id)`      | `PositionByMarket`         | Yes   |
-| `getLPPosition(addr, id)`            | `LPPosition`               | Yes   |
-| `getPortfolioValue(params)`          | `PortfolioValue`           | Yes   |
-| **Accounts**                         |                            |       |
-| `getSmartAccountBalance(params)`     | `AccountBalanceResult`     | Yes   |
-| `getEOAFromSmartAccount(addr)`       | `0x${string}`              | Yes   |
-| **Tx History**                       |                            |       |
-| `getTransactions(params)`            | `TransactionsResult`       | Yes   |
-| `getTransactionDetails(params)`      | `TransactionDetails`       | Yes   |
-| `getMarketTransactions(params)`      | `MarketTransactionsResult` | Yes   |
-| `getTradeHistory(params)`            | `TradeHistoryResult`       | Yes   |
-| **Analytics**                        |                            |       |
-| `getPriceHistory(params)`            | `PriceHistoryResult`       | Yes   |
-| `getPnL(params)`                     | `PnLResult`                | Yes   |
-| `getLeaderboard(params)`             | `LeaderboardResult`        | Yes   |
-| **WebSocket**                        |                            |       |
-| `subscribeToMarketEvents(params)`    | `Unsubscribe`              | No    |
-| `subscribePriceUpdates(params)`      | `Unsubscribe`              | No    |
-| `destroyWebSocket()`                 | `void`                     | Yes   |
+**Auth** is the `accessToken` argument (a JWT from [`login`](/For-Developers/Rain-SDK/Authentication)):
+**Required**, **Optional**, or **None** where the method takes no token at all. A dash
+means the method never touches the REST API, so auth doesn't apply. Every REST wrapper
+resolves to the [`ApiResponse`](/For-Developers/Rain-SDK/API-Reference) envelope and **throws** on any
+non-2xx status, so wrap calls in try/catch.
 
-## RainAA Class
+In the tables that show a **Returns** column, **(sync)** marks methods that hand back
+the value directly — the rest are `async`. The REST tables list only **Auth**: every
+wrapper resolves to `Promise<ApiResponse>`. (`buildCreateMarketTx` is the one builder
+that touches the network: it uploads metadata to `POST /ipfs/upload` before encoding.)
 
-| Method                | Returns              | Async |
-| --------------------- | -------------------- | ----- |
-| `connect()`           | `0x${string}`        | Yes   |
-| `sendTransaction(tx)` | `0x${string}` (hash) | Yes   |
-| `disconnect()`        | `void`               | No    |
-| `.address`            | `0x${string}`        | No    |
-| `.client`             | Smart wallet client  | No    |
+<Note>
+  Every REST wrapper in the tables below is **also importable as a standalone
+  function** from `rain-sdk-v2` — same name, with an `ApiConfig` object replacing
+  the trailing `accessToken` — so you can call the backend without constructing a
+  `Rain` instance. `signLoginMessage` is exported standalone too. See
+  [two ways to call every endpoint](/For-Developers/Rain-SDK/API-Reference#two-ways-to-call-every-endpoint).
+</Note>
 
+## Rain
+
+### Configuration & authentication
+
+Docs: [Environments](/For-Developers/Rain-SDK/Environments-and-Configuration) · [Authentication](/For-Developers/Rain-SDK/Authentication)
+
+| Method                 | Auth | Returns                                   |
+| ---------------------- | ---- | ----------------------------------------- |
+| `getTokenConfig`       | —    | `TokenConfig \| null` (sync)              |
+| `getEnvironmentConfig` | —    | environment config object (sync)          |
+| `login`                | None | `LoginResult` — `{ accessToken, userId }` |
+
+### Transaction builders
+
+Docs: [Creating a market](/For-Developers/Rain-SDK/Creating-a-Market) · [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions) ·
+[Order book](/For-Developers/Rain-SDK/Order-Book) · [Split & merge](/For-Developers/Rain-SDK/Split-and-Merge) ·
+[Liquidity](/For-Developers/Rain-SDK/Liquidity) · [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market) ·
+[Disputes](/For-Developers/Rain-SDK/Disputes-Appeals) · [Claiming](/For-Developers/Rain-SDK/Claiming)
+
+| Method                    | Auth | Returns                 |
+| ------------------------- | ---- | ----------------------- |
+| `buildApprovalTx`         | —    | `RawTransaction` (sync) |
+| `buildCreateMarketTx`     | —    | `RawTransaction[]`      |
+| `buildEnterOptionTx`      | —    | `RawTransaction[]`      |
+| `buildSellOptionTx`       | —    | `RawTransaction` (sync) |
+| `buildAddLiquidityTx`     | —    | `RawTransaction[]`      |
+| `buildRemoveLiquidityTx`  | —    | `RawTransaction`        |
+| `buildSplitTx`            | —    | `RawTransaction[]`      |
+| `buildMergeTx`            | —    | `RawTransaction` (sync) |
+| `buildClosePoolAITx`      | —    | `RawTransaction[]`      |
+| `buildClosePoolManualTx`  | —    | `RawTransaction[]`      |
+| `buildChooseWinnerTx`     | —    | `RawTransaction` (sync) |
+| `buildPlaceBuyOrderTx`    | —    | `RawTransaction[]`      |
+| `buildPlaceSellOrderTx`   | —    | `RawTransaction` (sync) |
+| `buildOpenDisputeTx`      | —    | `RawTransaction[]`      |
+| `buildCalculateWinnerTx`  | —    | `RawTransaction`        |
+| `buildExtendTimeTx`       | —    | `RawTransaction`        |
+| `buildClaimTx`            | —    | `RawTransaction` (sync) |
+| `buildCancelBuyOrdersTx`  | —    | `RawTransaction` (sync) |
+| `buildCancelSellOrdersTx` | —    | `RawTransaction` (sync) |
+
+Builders that may need an ERC-20 approval (`buildCreateMarketTx`, `buildEnterOptionTx`,
+`buildAddLiquidityTx`, `buildPlaceBuyOrderTx`, `buildSplitTx`, `buildOpenDisputeTx`,
+`buildClosePoolAITx`, `buildClosePoolManualTx`) return `RawTransaction[]` where index 0
+may be the approval transaction — send them in order.
+
+### On-chain reads
+
+Docs: [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions) · [Order book](/For-Developers/Rain-SDK/Order-Book) ·
+[Claiming](/For-Developers/Rain-SDK/Claiming) · [Market fees](/For-Developers/Rain-SDK/Creating-a-Market#market-fees)
+
+| Method                    | Auth | Returns                                                                       |
+| ------------------------- | ---- | ----------------------------------------------------------------------------- |
+| `getCreateMarketFees`     | —    | `{ oracleFeePerOption, liquidityFeeBps, useBufferApproval, perOptionBuffer }` |
+| `getUserOptionLPShares`   | —    | `bigint`                                                                      |
+| `getUserOptionShares`     | —    | `bigint`                                                                      |
+| `getUserSharesInEscrow`   | —    | `bigint`                                                                      |
+| `getOptionClaimed`        | —    | `boolean`                                                                     |
+| `getDisputeWindow`        | —    | `bigint`                                                                      |
+| `getEntryShares`          | —    | `EntrySharesResult`                                                           |
+| `getDynamicPayout`        | —    | `bigint[]`                                                                    |
+| `getClaimableAmount`      | —    | `bigint`                                                                      |
+| `getSellProceeds`         | —    | `SellProceedsResult`                                                          |
+| `getUserActiveBuyOrders`  | —    | `bigint`                                                                      |
+| `getUserActiveSellOrders` | —    | `bigint`                                                                      |
+| `getFirstBuyOrderPrice`   | —    | `bigint`                                                                      |
+| `getFirstSellOrderPrice`  | —    | `bigint`                                                                      |
+| `getBuyOrdersAtPrice`     | —    | `OrderLevelInfo`                                                              |
+| `getSellOrdersAtPrice`    | —    | `OrderLevelInfo`                                                              |
+| `checkOrderExists`        | —    | `{ exists, index }`                                                           |
+| `getTokenAllowance`       | —    | `bigint`                                                                      |
+
+<Warning>
+  `getUserActiveBuyOrders` and `getUserActiveSellOrders` revert on **every** deployed
+  market — treat them as broken in 2.1.3 and count orders via REST `getUserOrders`.
+  The other order-book reads work on both trading models but return `0n`/empty structs
+  on AMM markets, so check `tradingModel` before trusting them. Details in
+  [Order book](/For-Developers/Rain-SDK/Order-Book).
+</Warning>
+
+### REST — users, comments & social
+
+Docs: [Users & social](/For-Developers/Rain-SDK/REST-Users-Social)
+
+| Method                    | Auth     |
+| ------------------------- | -------- |
+| `findUserByWalletAddress` | Optional |
+| `updateUserProfile`       | Required |
+| `getUserProfile`          | Required |
+| `getUsersTotalCount`      | None     |
+| `removeUserProfilePic`    | Required |
+| `getUserHistory`          | Required |
+| `viewUserProfile`         | Optional |
+| `checkTokenExpiration`    | Required |
+| `createComment`           | Required |
+| `getCommentsListing`      | Optional |
+| `updateComment`           | Required |
+| `likeComment`             | Required |
+| `unlikeComment`           | Required |
+| `getCommentsCount`        | Optional |
+| `toggleFollow`            | Required |
+| `checkFollow`             | Required |
+| `getFollowers`            | Optional |
+| `getFollowing`            | Optional |
+| `getFollowStats`          | Optional |
+
+### REST — pools
+
+Docs: [Pools](/For-Developers/Rain-SDK/REST-Pools)
+
+| Method                      | Auth     |
+| --------------------------- | -------- |
+| `accessPool`                | Optional |
+| `getPublicPools`            | Optional |
+| `getPrivatePools`           | Optional |
+| `getPoolById`               | Optional |
+| `getPoolByContractAddress`  | Optional |
+| `searchPool`                | Optional |
+| `verifyAccessCode`          | Optional |
+| `getPoolListingByCreator`   | Required |
+| `searchPoolById`            | Optional |
+| `getPoolTotalParticipants`  | Optional |
+| `getTotalPoolsByUser`       | Required |
+| `signOraclesExtendTime`     | Required |
+| `getTotalPredictionsByUser` | Required |
+| `updateStreaming`           | Required |
+| `getAllPoolsCount`          | Optional |
+| `getRelatedPools`           | Optional |
+| `getPoolResolutionHistory`  | Optional |
+| `updatePoolResolutionTime`  | Required |
+| `findPoolFallback`          | Required |
+| `getTrendingTags`           | None     |
+| `getFeaturedPools`          | Optional |
+
+<Warning>
+  **The declared type does not match the wire on these two.** `getAllPoolsCount`
+  returns `data.poolsCount` (not `openPoolsCount`); `getTotalPredictionsByUser` returns
+  `data.totalPoolsInvested` (not `totalPredictions`). Read the real field through a
+  loose `ApiResponse<unknown>` view. See [Pools](/For-Developers/Rain-SDK/REST-Pools).
+</Warning>
+
+### REST — investments, positions & analytics
+
+Docs: [Investments](/For-Developers/Rain-SDK/Analytics-and-History)
+
+| Method                          | Auth     |
+| ------------------------------- | -------- |
+| `getUserTotalInvestment`        | Required |
+| `getOptionsTotalVolume`         | Optional |
+| `getPoolActivity`               | Optional |
+| `getTopHolders`                 | Optional |
+| `getUserInvestedPools`          | Required |
+| `getPlatformTVL`                | Optional |
+| `getInvestmentVolumeGraph`      | Optional |
+| `calculateUserPNL`              | Required |
+| `calculateUserTotalVolume`      | Required |
+| `getUserPnlGraph`               | Required |
+| `getTVLGraph`                   | Optional |
+| `calculateUserPNLPerPool`       | Required |
+| `getPnlByPoolId`                | Required |
+| `getTopWinnersLosers`           | Optional |
+| `getUserOverallInvestment`      | Required |
+| `getPlatformVolume`             | Optional |
+| `getUserInvestedLivePoolsCount` | Required |
+| `calculateUserOpenInterest`     | Required |
+| `getUserPositions`              | Required |
+| `getOpenPositions`              | Required |
+| `getUserSharePositions`         | Required |
+| `searchInvestedPools`           | Required |
+| `getPriceData`                  | Optional |
+
+`getPnlByPoolId` **throws** `API error (404)` ("No investments found...") when the
+user has no investments in the pool — catch it and treat it as an empty state, not a
+failure.
+
+### REST — orders
+
+Docs: [Orders](/For-Developers/Rain-SDK/REST-Orders)
+
+| Method                   | Auth     |
+| ------------------------ | -------- |
+| `getUserOrders`          | Required |
+| `getOrderBook`           | Optional |
+| `getUserOrderByPoolId`   | Required |
+| `getOrdersListingByPool` | Optional |
+| `getOrderById`           | Required |
+
+### REST — reviews, points, notifications, burn & data
+
+Docs: [Users & social](/For-Developers/Rain-SDK/REST-Users-Social) · [Investments](/For-Developers/Rain-SDK/Analytics-and-History) · [Market data](/For-Developers/Rain-SDK/REST-Market-Data) · [Disputes & appeals](/For-Developers/Rain-SDK/Disputes-Appeals)
+
+| Method                       | Auth     |
+| ---------------------------- | -------- |
+| `addReview`                  | Required |
+| `getUserReviews`             | Required |
+| `getPoolsByCreatorReviews`   | Required |
+| `addUserPoints`              | Required |
+| `getUserPoints`              | Required |
+| `userSuccessfulOnboarding`   | Required |
+| `getUserPointsGraph`         | Required |
+| `getNotifications`           | Required |
+| `markAllNotificationsAsRead` | Required |
+| `markNotificationAsRead`     | Required |
+| `getTotalBurned`             | Optional |
+| `getBurnPerPool`             | Optional |
+| `createDisputeMessage`       | Required |
+| `getPoolDisputeConvo`        | Optional |
+| `getTokenPrice`              | None     |
+| `toggleBookmark`             | Required |
+| `getBookmarks`               | Required |
+| `checkBookmark`              | Required |
+
+`getTokenPrice` **throws** `API error (404): {"msg":"Token not found in whitelist"}`
+for tokens outside the whitelist (the development mock USDT is not whitelisted). `userSuccessfulOnboarding`
+calls the endpoint `/points/user-succesfull-onboarding` — the misspelling is part of the
+wire protocol upstream, do not "fix" it.
+
+## RainAA
+
+Docs: [Smart accounts](/For-Developers/Rain-SDK/Account-Abstraction). Browser-only — requires the Alchemy
+account-kit peer dependencies.
+
+| Method                       | Returns                                                 |
+| ---------------------------- | ------------------------------------------------------- |
+| `connect`                    | `` `0x${string}` `` (smart account address)             |
+| `grantSession`               | `{ privateKey, sessionKeyAddress, context, expirySec }` |
+| `address` (getter)           | `` `0x${string}` `` (sync)                              |
+| `client` (getter)            | `any` (sync)                                            |
+| `sessionKeyAddress` (getter) | `` `0x${string}` \| null `` (sync)                      |
+| `sessionExpirySec` (getter)  | `number \| null` (sync)                                 |
+| `hasActiveSession` (getter)  | `boolean` (sync)                                        |
+| `sendTransaction`            | `` `0x${string}` `` (tx hash)                           |
+| `disconnect`                 | `void` (sync)                                           |
+| `forgetSession`              | `void`                                                  |
+
+## RainSocket
+
+Docs: [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).
+Every `on*` helper returns an **unsubscribe function** `() => void`.
+
+| Method                     | Returns               |
+| -------------------------- | --------------------- |
+| `connect`                  | `void` (sync)         |
+| `disconnect`               | `void` (sync)         |
+| `isConnected` (getter)     | `boolean` (sync)      |
+| `on`                       | unsubscribe fn (sync) |
+| `onGlobal`                 | unsubscribe fn (sync) |
+| `onChannel`                | unsubscribe fn (sync) |
+| `onEnterOption`            | unsubscribe fn (sync) |
+| `onExitOption`             | unsubscribe fn (sync) |
+| `onLiquidity`              | unsubscribe fn (sync) |
+| `onSplit`                  | unsubscribe fn (sync) |
+| `onMerge`                  | unsubscribe fn (sync) |
+| `onRemoveLiquidity`        | unsubscribe fn (sync) |
+| `onSyncPrice`              | unsubscribe fn (sync) |
+| `onOrderCreated`           | unsubscribe fn (sync) |
+| `onOrderCancelled`         | unsubscribe fn (sync) |
+| `onOrderFilled`            | unsubscribe fn (sync) |
+| `onPoolClosed`             | unsubscribe fn (sync) |
+| `onPoolReverted`           | unsubscribe fn (sync) |
+| `onPoolTokenSet`           | unsubscribe fn (sync) |
+| `onStreamingStatusChanged` | unsubscribe fn (sync) |
+| `onNewPool`                | unsubscribe fn (sync) |
+| `onWinner`                 | unsubscribe fn (sync) |
+| `onWinnerProposer`         | unsubscribe fn (sync) |
+| `onRevealWinnerAvailable`  | unsubscribe fn (sync) |
+| `onDisputeOpened`          | unsubscribe fn (sync) |
+| `onOracleCreated`          | unsubscribe fn (sync) |
+| `onDisputeTimeExtended`    | unsubscribe fn (sync) |
+| `onAppealOpened`           | unsubscribe fn (sync) |
+| `onAppealWinnerCalculated` | unsubscribe fn (sync) |
+| `onDisputeWinner`          | unsubscribe fn (sync) |
+| `onAppealWinner`           | unsubscribe fn (sync) |
+| `onClaimReward`            | unsubscribe fn (sync) |
+| `onUserClaimReward`        | unsubscribe fn (sync) |
+| `onDisputeRefund`          | unsubscribe fn (sync) |
+| `onAppealRefund`           | unsubscribe fn (sync) |
+| `onResolutionRefund`       | unsubscribe fn (sync) |
+| `onResolverReward`         | unsubscribe fn (sync) |
+| `onNotifications`          | unsubscribe fn (sync) |

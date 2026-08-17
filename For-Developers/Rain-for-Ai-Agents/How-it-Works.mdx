@@ -3,23 +3,33 @@ title: How it Works
 description: Learn how AI assistants read the Rain SDK to write your integration code automatically.
 ---
 
-The [Rain SDK](https://www.npmjs.com/package/@buidlrrr/rain-sdk) ships with files formatted specifically for AI coding assistants (like Claude Code, Cursor, Copilot, etc.). You don't have to guide your AI through our documentation or copy and paste code snippets. The package includes everything the agent needs to understand the protocol.
+The [Rain SDK](https://www.npmjs.com/package/rain-sdk-v2) and these docs are formatted specifically for AI coding assistants (like Claude Code, Cursor, Copilot, etc.). You don't have to guide your AI through our documentation or copy and paste code snippets — everything the agent needs to understand the protocol is machine-readable.
 
-## The AGENTS.md File
+## The llms.txt Index
 
-The core of this integration is a machine-readable reference file called [AGENTS.md](https://unpkg.com/@buidlrrr/rain-sdk@1.0.3/AGENTS.md), which is included in the `@buidlrrr/rain-sdk` npm package.
+The core of this integration is [`/llms.txt`](/llms.txt) — a machine-readable index of every page in these docs. Point your agent at it once and it can discover and read the full documentation set on its own, including [`/llms-full.txt`](/llms-full.txt), which contains the complete text of every page in a single file.
 
-This file acts as a direct manual for your AI. It contains every method signature, return type, and working code example required to use the SDK correctly.
+Because every signature in these docs is sourced from the package's `.d.ts` files and every response shape was captured live from a running environment, your agent is writing code against verified types rather than guesses.
 
-When your AI agent reads this file in your project directory, it instantly understands:
+Once your AI agent reads the index, it instantly understands:
 
-- **Setup:** How to initialize the base Rain client and RainAA for account abstraction and gasless transactions.
-- **Methods:** Every available function and its exact parameters.
-- **Formatting:** Return types and necessary data formats, including price scales, token decimals, and index conventions.
-- **Workflows:** Common smart contract patterns, such as the approve-then-buy sequence, market creation, and resolution flows.
+* **Setup:** How to initialize the stateless `Rain` client, `RainAA` for account abstraction and gasless transactions, and `RainSocket` for live events. See [Architecture](/For-Developers/Rain-SDK/Architecture).
+* **Methods:** Every available function and its exact parameters — see the [Full Method Reference](/For-Developers/Rain-SDK/Full-Method-Reference).
+* **Formatting:** Return types and required data formats, including price scales, token decimals, and index conventions. See [Conventions](/For-Developers/Rain-SDK/Conventions).
+* **Workflows:** Common contract patterns, such as the approve-then-buy sequence, market creation, and resolution flows.
 
 ## Zero Setup Required
 
-You don't need to configure anything to make this work. If you have the `@buidlrrr/rain-sdk` package installed in your project, the file is already sitting at `node_modules/@buidlrrr/rain-sdk/AGENTS.md`.
+You don't need to configure anything special. Install the package and point your assistant at the docs index:
 
-Most modern AI agents will pick this up automatically when scanning your directory. Once they see it, they know exactly how to wire up your prediction market application.
+```bash
+npm install rain-sdk-v2 viem
+```
+
+Then, in your agent of choice:
+
+```text
+Read https://rain.one/docs/llms.txt and use it as the reference for the rain-sdk-v2 package.
+```
+
+The package also ships a `README.md` with a full quick-start, which most agents pick up automatically at `node_modules/rain-sdk-v2/README.md` when scanning your project directory. Between that and the docs index, they know exactly how to wire up your prediction market application.

@@ -1,0 +1,217 @@
+---
+title: "Migration from v1"
+description: "Moving from @buidlrrr/rain-sdk to rain-sdk-v2"
+---
+
+This guide is for teams coming from `@buidlrrr/rain-sdk` — the SDK described by the
+old rain.one developer docs. `rain-sdk-v2` is **not a drop-in replacement**: it targets
+new API hosts and new factory contracts, renames the "market" vocabulary to "pool",
+drops the subgraph/WebSocket-RPC layer in favor of a full REST wrapper plus a
+Socket.IO client, and changes several builder signatures.
+
+<Warning>
+  The old and new SDKs point at **different backends and different factory contracts**.
+  Markets created through the old dev/stage factories are not the pools served by
+  `dev2-api` / `stg2-api` / `prod2-api`. Migrate environments wholesale — don't mix
+  old addresses with the new API.
+</Warning>
+
+## 1. Package rename
+
+```bash title="terminal"
+npm uninstall @buidlrrr/rain-sdk
+npm install rain-sdk-v2
+```
+
+`rain-sdk-v2` is **ESM-only** (`"type": "module"`). The Alchemy account-kit packages
+are optional peer dependencies you only need if you use `RainAA` (browser smart
+accounts) — see the exact install line (including the undeclared `@aa-sdk/core`
+runtime dependency) in [Smart accounts](/For-Developers/Rain-SDK/Account-Abstraction#install).
+**`viem` is a required peer dependency** — the core `Rain` class imports it
+for tx encoding and on-chain reads (npm ≥7 installs it automatically; pnpm/yarn-classic
+users must add it). Server-side consumers of the stateless `Rain` class can skip only
+the account-kit packages.
+
+```typescript title="imports.ts"
+// Before
+import { Rain } from '@buidlrrr/rain-sdk';
+
+// After
+import { Rain, RainAA, RainSocket } from 'rain-sdk-v2';
+```
+
+## 2. New hosts, new factories, new environment name
+
+The environment literal `'staging'` is now `'stage'`. Every environment moved to a
+new API host and a new market-factory contract:
+
+| Environment         | Old API host        | New API host         | Old factory                                  | New factory                                  |
+| ------------------- | ------------------- | -------------------- | -------------------------------------------- | -------------------------------------------- |
+| `development`       | `dev-api.rain.one`  | `dev2-api.rain.one`  | `0x148DA7F2039B2B00633AC2ab566f59C8a4C86313` | `0xbbDd9F2436d3F2e88588c6d28630557e8066f02f` |
+| `staging` → `stage` | `stg-api.rain.one`  | `stg2-api.rain.one`  | `0x6109c9f28FE3Ad84c51368f7Ef2d487ca020c561` | `0x16ccF044f8AE910888d96e9cae6ba22AFEDE628d` |
+| `production`        | `prod-api.rain.one` | `prod2-api.rain.one` | `0xccCB3C03D9355B01883779EF15C1Be09cf3623F1` | `0x38B3Ba1ee001E6785224E31b3031ae96CA06C677` |
+
+Base tokens: stage and production still use Arbitrum USDT
+(`0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9`, 6 decimals, symbol "USD₮0"), but
+**development now uses a mock token** "USDTm"
+(`0xCa4f77A38d8552Dd1D5E44e890173921B67725F4`, 6 decimals). RAIN is also configured
+per environment (dev `0x43976a124e6834b541840Ce741243dAD3dd538DA`; stage/prod
+`0x25118290e6A5f4139381D072181157035864099d`, 18 decimals). Read them at runtime via
+`rain.getEnvironmentConfig()` instead of hardcoding. See
+[Environments](/For-Developers/Rain-SDK/Environments-and-Configuration).
+
+### Constructor config shrank
+
+`wsRpcUrl`, `subgraphUrl`, `subgraphApiKey`, and `wsReconnect` are gone. The full v2
+config is:
+
+```typescript title="config.ts"
+const rain = new Rain({
+  environment: 'stage',          // 'development' | 'stage' | 'production'
+  rpcUrl: 'https://...',         // recommended in production — otherwise a
+                                 // RANDOM public Arbitrum RPC is picked per instance
+  apiUrl: 'https://...',         // optional override, rarely needed
+});
+```
+
+## 3. Removed concepts
+
+These v1 features have **no counterpart** in `rain-sdk-v2`:
+
+* **Subgraph analytics layer** — `getTransactions`, `getTransactionDetails`,
+  `getMarketTransactions`, `getTradeHistory`, `getPriceHistory`, `getPnL`,
+  `getLeaderboard` and the `subgraphUrl`/`subgraphApiKey` config are gone. The
+  [REST analytics wrappers](/For-Developers/Rain-SDK/Analytics-and-History) cover similar ground (see the
+  mapping table below), but they are backend-computed endpoints, not subgraph queries,
+  and their shapes differ.
+* **WebSocket RPC subscriptions** — `subscribeToMarketEvents`, `subscribePriceUpdates`,
+  `destroyWebSocket`, and `wsRpcUrl` are replaced by the
+  [`RainSocket`](/For-Developers/Rain-SDK/WebSockets-and-Live-Data) Socket.IO client (server-pushed events, not
+  chain-log subscriptions).
+* **Smart-account transfer builders** — `buildDepositToSmartAccountTx` and
+  `buildWithdrawFromSmartAccountTx` were removed with no equivalent.
+* **Portfolio aggregation** — `getPositions(address)` and `getPortfolioValue` were
+  removed. The nearest replacements are the authenticated REST endpoints
+  `getUserInvestedPools`, `getUserPositions`, `getOpenPositions`,
+  `getUserSharePositions`, `getUserOverallInvestment`, and
+  `calculateUserOpenInterest` — note these are scoped to the **logged-in user**
+  (JWT), not an arbitrary address.
+* **Smart-account lookups** — `getSmartAccountBalance` and `getEOAFromSmartAccount`
+  have no equivalent; read balances directly with your RPC library.
+
+## 4. Renamed and replaced methods
+
+Every "New method" below exists in `rain-sdk-v2@2.1.3` (verified against
+`Rain.d.ts`). "Nearest" means the closest functional replacement, not a 1:1 rename —
+expect different params and response shapes.
+
+### Market queries → pool REST wrappers
+
+All of these now return the `ApiResponse<T>` envelope and take `accessToken` as the
+last (usually optional) argument. See [REST overview](/For-Developers/Rain-SDK/API-Reference).
+
+| Old (v1)                                       | New (v2)                                        | Notes                                                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `getPublicMarkets(params)`                     | `getPublicPools(params, accessToken?)`          | Params: `{ limit, offset, tag, sortBy, status }`                                                                                                                                                                                                                                                             |
+| `getMarketDetails(marketId)` / `getMarketById` | `getPoolById({ id })`                           | `id` is a Mongo ObjectId (24-hex)                                                                                                                                                                                                                                                                            |
+| `getMarketAddress(marketId)`                   | `getPoolById({ id })`                           | Pool document carries the contract address                                                                                                                                                                                                                                                                   |
+| `getMarketId(marketAddress)`                   | `getPoolByContractAddress({ contractAddress })` | Reverse lookup                                                                                                                                                                                                                                                                                               |
+| `getMarketPrices(marketId)`                    | *No direct equivalent*                          | Nearest: current per-side prices are on the pool document itself (`subPools[].options[].percentage`/`price` via `getPublicPools`/`getPoolById`/`getPoolByContractAddress`); `getPriceData` for history; on-chain `getFirstBuyOrderPrice`/`getFirstSellOrderPrice` for live book quotes on order-book markets |
+| `getMarketVolume(marketId)`                    | *No direct equivalent*                          | Nearest: `getOptionsTotalVolume({ poolId })`                                                                                                                                                                                                                                                                 |
+| `getMarketLiquidity(marketId)`                 | *No direct equivalent*                          | Nearest: `totalLiquidity`/`totalLiquidityUSD` on the pool document (`getPublicPools`/`getPoolByContractAddress`)                                                                                                                                                                                             |
+| `getProtocolStats()`                           | *No direct equivalent*                          | Nearest: `getPlatformTVL`, `getPlatformVolume`, `getAllPoolsCount`, `getUsersTotalCount`                                                                                                                                                                                                                     |
+
+### Transaction builders
+
+| Old (v1)                                                           | New (v2)                                        | Notes                                                                                                                        |
+| ------------------------------------------------------------------ | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `buildApprovalTx`                                                  | `buildApprovalTx` (kept)                        | **Breaking (v2.0.0):** `amount` is required and must be the exact amount (> 0); the `MaxUint256` default is gone             |
+| `buildCreateMarketTx`                                              | `buildCreateMarketTx` (kept)                    | Still async, still uploads metadata to IPFS first; returns `[approveTx?, createPoolTx]`                                      |
+| `buildBuyOptionRawTx`                                              | `buildEnterOptionTx`                            | Now **async**, needs `walletAddress`, returns `RawTransaction[]` (index 0 may be the approval)                               |
+| `buildLimitBuyOptionTx`                                            | `buildPlaceBuyOrderTx`                          | Async, needs `walletAddress`, returns `RawTransaction[]`; supports `postOnly`                                                |
+| —                                                                  | `buildPlaceSellOrderTx` (new)                   | Limit **sell** orders — sync, supports `postOnly`                                                                            |
+| `buildSellOptionTx`                                                | `buildSellOptionTx` (kept)                      | Still synchronous                                                                                                            |
+| `buildCancelBuyOrdersTx` / `buildCancelSellOrdersTx`               | kept                                            | Sync; cancel batches via parallel `optionSides`/`prices`/`orderIDs` arrays                                                   |
+| `buildCancelAllOrdersTx` (v1.1.0)                                  | *No direct equivalent*                          | Enumerate open orders and pass them to `buildCancel*OrdersTx`                                                                |
+| `buildAddLiquidityTx`                                              | `buildAddLiquidityTx` (kept)                    | Now async, needs `walletAddress`, returns `RawTransaction[]`                                                                 |
+| —                                                                  | `buildRemoveLiquidityTx` (new)                  | See [Liquidity](/For-Developers/Rain-SDK/Liquidity)                                                                               |
+| `buildCloseMarketTx`                                               | `buildClosePoolAITx` / `buildClosePoolManualTx` | Split into AI resolution vs. manual proposed-winner paths — see [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market)             |
+| `buildResolveMarketTx`                                             | `buildCalculateWinnerTx`                        | Reads the option's resolver on-chain, then encodes `calculateWinner()`                                                       |
+| `buildChooseWinnerTx`                                              | `buildChooseWinnerTx` (kept)                    | Now **synchronous**                                                                                                          |
+| `buildClaimTx`                                                     | `buildClaimTx` (kept)                           | Now **synchronous**                                                                                                          |
+| `buildDisputeTx` (v1.1.0)                                          | `buildOpenDisputeTx`                            | Async, returns `RawTransaction[]` (may include approval)                                                                     |
+| `buildAppealTx` (v1.1.0)                                           | *No direct 1:1 builder*                         | See [Disputes & appeals](/For-Developers/Rain-SDK/Disputes-Appeals) for the v2 flow                                                   |
+| `buildExtendTimeTx` (v1.1.0)                                       | `buildExtendTimeTx` (kept)                      | Params changed: `{ marketContractAddress, option, newEndTime, signature }`; the related REST call is `signOraclesExtendTime` |
+| `buildDepositToSmartAccountTx` / `buildWithdrawFromSmartAccountTx` | *Removed*                                       | No equivalent                                                                                                                |
+
+### Positions, history, analytics
+
+| Old (v1)                                                                                  | New (v2)                                                  | Notes                                                                                                               |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `getPositions(address)`                                                                   | *No direct equivalent*                                    | Nearest: `getUserInvestedPools`, `getOpenPositions` (JWT-scoped, not per-address)                                   |
+| `getPositionByMarket(addr, id)`                                                           | *No direct equivalent*                                    | Nearest: REST `getUserPositions({ poolId, subPoolIndex })` or on-chain `getUserOptionShares`                        |
+| `getLPPosition(addr, id)`                                                                 | *No direct equivalent*                                    | Nearest: on-chain `getUserOptionLPShares`                                                                           |
+| `getPortfolioValue(params)`                                                               | *No direct equivalent*                                    | Nearest: `getUserOverallInvestment`, `calculateUserOpenInterest`                                                    |
+| `getUserInvestments` (v1.1.0)                                                             | `getUserInvestedPools`                                    | JWT-scoped                                                                                                          |
+| `getTransactions` / `getTransactionDetails` / `getMarketTransactions` / `getTradeHistory` | *No direct equivalent*                                    | Nearest: `getUserHistory`, `getPoolActivity`                                                                        |
+| `getPriceHistory(params)`                                                                 | `getPriceData`                                            | Per contract address and side, with time filters — not OHLCV candles                                                |
+| `getPnL(params)`                                                                          | `calculateUserPNL` / `getUserPnlGraph` / `getPnlByPoolId` | `getPnlByPoolId` throws `API error (404)` when the user has no investments in the pool — catch it as an empty state |
+| `getLeaderboard(params)`                                                                  | *No direct equivalent*                                    | Nearest: `getTopWinnersLosers({ timeFilter })`                                                                      |
+
+### Real-time
+
+| Old (v1)                          | New (v2)                                 | Notes                                                                                                                            |
+| --------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `subscribeToMarketEvents(params)` | `new RainSocket(apiUrl)` + `on*` helpers | 31 wire events exposed through 32 typed helpers; channels are `${event}/${poolId}`; every helper returns an unsubscribe function |
+| `subscribePriceUpdates(params)`   | `RainSocket.onSyncPrice(poolId, cb)`     | Server-pushed price sync, not an RPC subscription                                                                                |
+| `destroyWebSocket()`              | `RainSocket.disconnect()`                | —                                                                                                                                |
+
+### RainAA
+
+`connect()`, `sendTransaction()`, `disconnect()`, `.address`, and `.client` survive
+with the same shapes. New in v2 is the **session-key model**: `grantSession()`,
+`sessionKeyAddress`, `sessionExpirySec`, `hasActiveSession`, `forgetSession()`.
+`connect()` no longer implies signing capability — after connecting you must call
+`grantSession()` once (MetaMask popup); the session persists in IndexedDB and
+subsequent sends are popup-free until expiry. `RainAA` is browser-only. See
+[Smart accounts](/For-Developers/Rain-SDK/Account-Abstraction).
+
+## 5. New in v2
+
+* **Split & merge** — `buildSplitTx` / `buildMergeTx` convert between collateral and
+  complete Yes+No share sets. See [Split & merge](/For-Developers/Rain-SDK/Split-and-Merge).
+* **Full REST wrapper** — 80+ endpoint wrappers on the `Rain` class: pools, positions,
+  analytics, orders, comments, follows, points, notifications, bookmarks, dispute
+  chat, RAIN burn, and more. See [REST overview](/For-Developers/Rain-SDK/API-Reference).
+* **Wallet login** — `login({ signature, walletAddress, smartWalletAddress })`
+  (login-or-register) returns `{ accessToken, userId }`; the `signLoginMessage`
+  helper builds the signature (`personal_sign` of the lowercased address).
+* **Session keys** — popup-free sending from smart accounts with spending-cap
+  enforcement (the reason infinite approvals were removed).
+* **`postOnly` limit orders** — maker-only orders that revert with `OrderWouldCross`
+  instead of taking liquidity.
+* **Order-book on-chain reads** — `getOrderBook` (REST) plus `getUserActiveBuyOrders`,
+  `getBuyOrdersAtPrice`, `checkOrderExists`, and friends. On AMM-model markets these
+  return zero/empty values rather than real book state — check `tradingModel` first.
+  (`getUserActiveBuyOrders`/`getUserActiveSellOrders` currently revert on all markets;
+  see the [method-reference warning](/For-Developers/Rain-SDK/Full-Method-Reference).)
+* **Socket event catalog** — 31 named events behind 32 typed `on*` helpers, including the
+  full dispute/appeal lifecycle. See [Events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).
+
+## 6. Migration checklist
+
+* [ ] Swap the package: `npm uninstall @buidlrrr/rain-sdk && npm install rain-sdk-v2`; confirm your build handles ESM-only deps.
+* [ ] Rename the environment literal `'staging'` → `'stage'`.
+* [ ] Delete `wsRpcUrl`, `subgraphUrl`, `subgraphApiKey`, and `wsReconnect` from your config.
+* [ ] Pass an explicit `rpcUrl` in production (otherwise a random public Arbitrum RPC is used per instance).
+* [ ] Purge any hardcoded old hosts (`dev-api`/`stg-api`/`prod-api`) and old factory addresses; read addresses from `getEnvironmentConfig()`.
+* [ ] On development, fund and approve the mock USDTm token — not mainnet USDT.
+* [ ] Rename method calls per the tables above (`getPublicMarkets` → `getPublicPools`, `buildBuyOptionRawTx` → `buildEnterOptionTx`, …).
+* [ ] Handle `RawTransaction[]` returns from builders — index 0 may be an approval; sign and send in order.
+* [ ] Pass exact approval amounts to `buildApprovalTx` (`amount` is now required; `<= 0n` is rejected).
+* [ ] Note the sync/async flips: `buildSellOptionTx`, `buildChooseWinnerTx`, `buildClaimTx`, `buildPlaceSellOrderTx`, `buildMergeTx`, `buildCancel*OrdersTx` return `RawTransaction` directly.
+* [ ] Wire up `login` and thread `accessToken` into REST calls (it's always the **last** argument).
+* [ ] Replace subgraph analytics with the REST wrappers and adapt to the `ApiResponse<T>` envelope and new response shapes.
+* [ ] Replace `subscribeToMarketEvents` / `subscribePriceUpdates` with `RainSocket` (point it at the environment `apiUrl`, e.g. `https://dev2-api.rain.one`).
+* [ ] Re-verify conventions in your call sites: options are 1-based, `OptionSide.Yes = 1` / `No = 2`, prices are 1e18-scaled, `slippageTolerance` is a whole-percent bigint, `deadline` is an **absolute unix timestamp in seconds** (never a duration like `600n` — that guarantees a `DeadlineExpired` revert; omit it and the SDK uses now + 600s) — see [Conventions](/For-Developers/Rain-SDK/Conventions).
+* [ ] Make sure `viem` is installed (required peer dependency for everyone; npm ≥7 installs it automatically). Browser apps using `RainAA`: also install `@account-kit/infra`, `@account-kit/wallet-client` and `@aa-sdk/core`, and add the `grantSession()` step after `connect()`.

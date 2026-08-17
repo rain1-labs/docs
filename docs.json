@@ -113,27 +113,86 @@
         "tab": "For Developers",
         "groups": [
           {
-            "group": "Introduction",
+            "group": "Getting Started",
             "pages": [
               "For-Developers/Rain-Builders",
-              "For-Developers/changelog"
+              "For-Developers/Rain-SDK/Quickstart"
             ]
           },
           {
-            "group": "Rain SDK",
+            "group": "Core Concepts",
+            "expanded": true,
+            "pages": [
+              "For-Developers/Rain-SDK/Architecture",
+              "For-Developers/Rain-SDK/Conventions",
+              "For-Developers/Rain-SDK/Pools-and-Subpools",
+              "For-Developers/Rain-SDK/Environments-and-Configuration",
+              "For-Developers/Rain-SDK/Token-Approvals"
+            ]
+          },
+          {
+            "group": "Markets",
+            "expanded": true,
             "pages": [
               "For-Developers/Rain-SDK/Creating-a-Market",
-              "For-Developers/Rain-SDK/Trading-and-positions",
-              "For-Developers/Rain-SDK/Disputes-Appeals",
-              "For-Developers/Rain-SDK/Liquidity",
-              "For-Developers/Rain-SDK/Authentication",
-              "For-Developers/Rain-SDK/Account-Abstraction",
-              "For-Developers/Rain-SDK/WebSockets-and-Live-Data",
-              "For-Developers/Rain-SDK/Analytics-and-History",
-              "For-Developers/Rain-SDK/Environments-and-Configuration",
-              "For-Developers/Rain-SDK/API-Reference",
-              "For-Developers/Rain-SDK/Full-Method-Reference",
               "For-Developers/Rain-SDK/Protocol-Fees"
+            ]
+          },
+          {
+            "group": "Trading",
+            "expanded": true,
+            "pages": [
+              "For-Developers/Rain-SDK/Trading-and-positions",
+              "For-Developers/Rain-SDK/Order-Book",
+              "For-Developers/Rain-SDK/Split-and-Merge"
+            ]
+          },
+          {
+            "group": "Liquidity",
+            "pages": [
+              "For-Developers/Rain-SDK/Liquidity"
+            ]
+          },
+          {
+            "group": "Resolution & Claims",
+            "expanded": true,
+            "pages": [
+              "For-Developers/Rain-SDK/Closing-a-Market",
+              "For-Developers/Rain-SDK/Disputes-Appeals",
+              "For-Developers/Rain-SDK/Claiming"
+            ]
+          },
+          {
+            "group": "Accounts",
+            "pages": [
+              "For-Developers/Rain-SDK/Authentication",
+              "For-Developers/Rain-SDK/Account-Abstraction"
+            ]
+          },
+          {
+            "group": "REST API",
+            "pages": [
+              "For-Developers/Rain-SDK/API-Reference",
+              "For-Developers/Rain-SDK/REST-Pools",
+              "For-Developers/Rain-SDK/Analytics-and-History",
+              "For-Developers/Rain-SDK/REST-Orders",
+              "For-Developers/Rain-SDK/REST-Users-Social",
+              "For-Developers/Rain-SDK/REST-Market-Data"
+            ]
+          },
+          {
+            "group": "Real-time",
+            "pages": [
+              "For-Developers/Rain-SDK/WebSockets-and-Live-Data"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "For-Developers/Rain-SDK/Full-Method-Reference",
+              "For-Developers/Rain-SDK/Types",
+              "For-Developers/Rain-SDK/Migration-from-v1",
+              "For-Developers/changelog"
             ]
           },
           {

@@ -1,0 +1,209 @@
+---
+title: "Claiming Winnings"
+description: "Claimable amounts, claim transactions, escrow and payouts"
+---
+
+Once an option's resolution chain ends in `Closed` and the option is resolved
+on-chain — the market's `optionResolved(option)` flag is `true`, set in practice by
+the Rain resolver backend (see
+[Closing a market](/For-Developers/Rain-SDK/Closing-a-Market)) — holders of the winning side can
+claim their payout. This page covers the on-chain
+reads for checking what you're owed and the claim transaction itself.
+
+All amounts are raw `bigint` values in base-token wei (USDT markets: 6 decimals), and
+`option` is the 1-based option index. Each on-chain read below is shown with a real value from a development market.
+
+In the examples, `wallet` is your own executor — `Rain` never signs; see
+[Quickstart](/For-Developers/Rain-SDK/Quickstart).
+
+## Check what's claimable
+
+### `getClaimableAmount`
+
+```typescript title="signature.ts"
+getClaimableAmount(params: {
+  marketContractAddress: `0x${string}`;
+  userAddress: `0x${string}`;
+  option: bigint;
+}): Promise<bigint>
+```
+
+The total amount a user can claim for one option:
+
+```typescript title="get-claimable.ts"
+const claimable = await rain.getClaimableAmount({
+  marketContractAddress: '0xMarket',
+  userAddress: '0xYourWallet',
+  option: 1n,
+});
+// => 0n  (nothing claimable for this user yet)
+```
+
+### `getDynamicPayout`
+
+```typescript title="signature.ts"
+getDynamicPayout(params: {
+  marketContractAddress: `0x${string}`;
+  userAddress: `0x${string}`;
+  option: bigint;
+}): Promise<bigint[]>
+```
+
+A breakdown of the user's payout for one option, returned as an array of wei amounts:
+
+```typescript title="get-dynamic-payout.ts"
+const payouts = await rain.getDynamicPayout({
+  marketContractAddress: '0xMarket',
+  userAddress: '0xYourWallet',
+  option: 1n,
+});
+// => [0n, 0n, 0n]
+```
+
+A development market returned **three** elements. The meaning of each slot is not
+documented — treat the array length as contract-defined rather than hard-coding a
+fixed number of entries.
+
+### `getOptionClaimed`
+
+```typescript title="signature.ts"
+getOptionClaimed(params: {
+  marketContractAddress: `0x${string}`;
+  option: bigint;
+  userAddress: `0x${string}`;
+}): Promise<boolean>
+```
+
+Whether the user has already claimed for this option — useful for disabling a claim
+button:
+
+```typescript title="get-option-claimed.ts"
+const claimed = await rain.getOptionClaimed({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  userAddress: '0xYourWallet',
+});
+// => false
+```
+
+### `getUserSharesInEscrow`
+
+```typescript title="signature.ts"
+getUserSharesInEscrow(params: {
+  marketContractAddress: `0x${string}`;
+  option: bigint;
+  optionSide: number;
+  userAddress: `0x${string}`;
+}): Promise<bigint>
+```
+
+Shares a user has locked in contract escrow for one side of an option. Resting
+order-book sell orders escrow the shares being offered (no token approval is
+needed to place them), so a non-zero value here means part of your position is
+committed to open orders rather than sitting in your wallet balance. A non-zero
+value also means your **claim transaction will revert** with `UserSellOrderExist()`
+until those orders are cancelled — see
+[Claim your winnings](#claim-your-winnings) below:
+
+```typescript title="get-shares-in-escrow.ts"
+const escrowed = await rain.getUserSharesInEscrow({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSide: 1, // 1 = Yes, 2 = No
+  userAddress: '0xYourWallet',
+});
+// => 0n
+```
+
+## Claim your winnings
+
+```typescript title="signature.ts"
+buildClaimTx(params: ClaimTxParams): RawTransaction
+```
+
+`buildClaimTx` is **synchronous** — it returns a single `RawTransaction` directly, no
+`await` and no approval step (claiming pays out to you; it doesn't spend your tokens):
+
+<Note>
+  **Claim from the address that holds the shares.** On-chain, `claim(option)` takes no
+  recipient parameter — the contract looks up the sender's winning shares and pays the
+  sender. If you bought through a smart account
+  ([`RainAA`](/For-Developers/Rain-SDK/Account-Abstraction)), the shares belong to the smart account's
+  address, so the claim must be sent from it too — sending it from the EOA behind the
+  smart account finds nothing. Use one address for a position's whole lifecycle: buy,
+  sell, and claim.
+</Note>
+
+```typescript title="claim.ts"
+const tx = rain.buildClaimTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+});
+
+await wallet.sendTransaction(tx);
+```
+
+<Steps>
+  <Step title="Confirm the market is resolved">
+    The sub-pool status should be `Closed` and `optionResolved(option)` should be
+    `true` — see the intro above and
+    [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market).
+  </Step>
+
+  <Step title="Cancel any resting sell orders">
+    If `getUserSharesInEscrow` is non-zero for either side of the option, cancel
+    those orders first — see the warning below.
+  </Step>
+
+  <Step title="Check the position">
+    `getOptionClaimed` to avoid a redundant claim, `getClaimableAmount` to show the
+    payout.
+  </Step>
+
+  <Step title="Send the claim">
+    Build with `buildClaimTx`, sign, and send. Afterwards `getOptionClaimed` returns
+    `true`.
+  </Step>
+</Steps>
+
+<Warning>
+  **Cancel resting sell orders before claiming.** If you still have open sell orders
+  on the option, `claim` reverts with `UserSellOrderExist()` — even when
+  `getClaimableAmount` is positive and `getOptionClaimed` is `false`. Cancel the
+  orders with [`buildCancelSellOrdersTx`](/For-Developers/Rain-SDK/Order-Book), then claim.
+</Warning>
+
+Claim and refund events are pushed over Socket.IO: `onClaimReward`,
+`onUserClaimReward`, `onDisputeRefund`, `onAppealRefund`, `onResolutionRefund`, and
+`onResolverReward` — see [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).
+
+## Gotcha: `getPnlByPoolId` returns 404 for empty positions
+
+When showing a user's realized result for a pool alongside their claim, note that the
+REST wrapper `getPnlByPoolId` responds with **HTTP 404 when the user simply has no
+investments in that pool**:
+
+```json title="getPnlByPoolId — no investments (HTTP 404)"
+{
+  "statusCode": 404,
+  "message": "No investments found for this user in the specified pool"
+}
+```
+
+Treat this 404 as an empty state, not a failure:
+
+```typescript title="pnl-empty-state.ts"
+let pnl = null;
+try {
+  const res = await rain.getPnlByPoolId({ poolId }, accessToken);
+  pnl = res.data;
+} catch (err) {
+  // 404 "No investments found..." => user has no position; render zero/empty UI
+}
+```
+
+## Related pages
+
+* [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market) — the resolution steps that precede claiming
+* [Disputes and appeals](/For-Developers/Rain-SDK/Disputes-Appeals) — what can delay a claim
+* [Order book](/For-Developers/Rain-SDK/Order-Book) — where escrowed shares come from

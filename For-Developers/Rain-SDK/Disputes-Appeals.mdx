@@ -1,84 +1,285 @@
 ---
-title: "Disputes & Appeals"
-description: "Integrate the methods that allow your users to challenge market outcomes and escalate contested resolutions."
+title: "Disputes and Appeals"
+description: "Dispute windows, fees, appeals and extend-time"
 ---
 
-Sometimes the initial resolution of a market doesn't feel right. To keep things fair and accurate, Rain uses a multi-layered system to challenge outcomes. You can build transactions to open disputes or escalate them through appeals. This ensures that even if an initial result is contested, the final settlement is fair.
+When a result is proposed for an option — by the AI resolver or a manual proposer
+(see [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market)) — a **dispute window** opens.
+Anyone who disagrees can dispute by posting a dispute fee on-chain and submitting
+evidence through the dispute conversation API. If the dispute's outcome is also
+contested, the same call made a second time opens an **appeal**.
 
-- `buildCreateDisputeTx`: Use this to challenge a resolver's decision. If the market uses USDT or RAIN, the SDK automatically checks for and includes an approval transaction if your allowance is too low.
-- `buildCreateAppealTx`: If an initial dispute doesn't settle the matter, this method escalates the case to a higher-level resolution. It follows the same pattern as the dispute builder.
-- `buildExtendTimeTx`: Sometimes a case needs more time for review. This method fetches a signed timestamp from the Rain backend to push back the market's oracle timer. Note that this requires an authenticated session via `login()`.
+The sub-pool `status` walks through `Dispute_Window_Open` → `Under_Dispute` →
+`Appeal_Window_Open` → `Under_Appeal` → `Closed` as this plays out.
 
-## Opening a Dispute - buildCreateDisputeTx
+In the examples, `wallet` is your own executor — `Rain` never signs; see
+[Quickstart](/For-Developers/Rain-SDK/Quickstart).
 
-If a market participant believes the initial result of a market is incorrect, they can challenge it by opening a dispute. In this stage, an AI judge reviews the available data to provide an objective resolution. The `buildCreateDisputeTx` method prepares the transactions needed to start this process. The protocol reads the required dispute fee directly from the market contract. If the market uses USDT or RAIN, the SDK automatically checks your allowance and includes an approval transaction if you need one.
+## The dispute window
 
-```typescript
-const txs = await rain.buildCreateDisputeTx({
-  marketId: "664f1a2b...",
-  walletAddress: "0xYourWallet...",
-  usdtTokenAddress: "0xFd086bC7...", // required for USDT markets
-  rainTokenAddress: "0xRainToken...", // required for RAIN markets
+The dispute window — how long after a winner is proposed a dispute can be
+opened — is an **on-chain constant of each market contract**. Read it with
+`getDisputeWindow()`.
+
+<Warning>
+  Don't confuse it with the [dispute timer](/For-Developers/Rain-SDK/Environments-and-Configuration#environment-table)
+  (`dispute_initial_timer`) — that is the initial oracle resolution duration, a
+  different knob. On development markets both currently read 300 seconds, but
+  nothing keeps them in sync.
+</Warning>
+
+If you are timing a dispute submission, always read the window from the market
+you are targeting:
+
+```typescript title="signature.ts"
+getDisputeWindow(params: {
+  marketContractAddress: `0x${string}`;
+}): Promise<bigint>
+```
+
+```typescript title="get-dispute-window.ts"
+const window = await rain.getDisputeWindow({
+  marketContractAddress: '0xMarket',
+});
+// => 300n  (seconds — value observed on currently deployed development markets)
+```
+
+## Opening a dispute (or appeal)
+
+```typescript title="signature.ts"
+buildOpenDisputeTx(params: OpenDisputeTxParams): Promise<RawTransaction[]>
+```
+
+`buildOpenDisputeTx` is async: it reads the current dispute/appeal fee from the
+market contract's `getDisputeAppealFee(uint256 option)` function and returns
+`[approveTx, openDisputeTx]`, where the approval covers the exact fee amount. Send
+them in order. The approval is omitted if the fee reads zero — iterate the array
+rather than indexing it.
+
+```typescript title="open-dispute.ts"
+const txs = await rain.buildOpenDisputeTx({
+  marketContractAddress: '0xMarket',
+  option: 1n, // 1-based option index being disputed
 });
 
-// txs[0] may be an ERC-20 approval (if allowance is insufficient)
-// txs[last] is the openDispute call on the market contract
 for (const tx of txs) {
-  await walletClient.sendTransaction(tx);
+  await wallet.sendTransaction(tx);
 }
 ```
 
-### Parameters (CreateDisputeTxParams)
+| Field                   | Type                | Required | Description             |
+| ----------------------- | ------------------- | -------- | ----------------------- |
+| `marketContractAddress` | `` `0x${string}` `` | Yes      | Market contract address |
+| `option`                | `bigint`            | Yes      | 1-based option index    |
 
-| Parameter | Type | Required | Description |
-| :-- | :-- | :-- | :-- |
-| `marketId` | `string` | Yes | The market's ID (from getPublicMarkets or getMarketById) |
-| `walletAddress` | ``0x${string}`` | Yes | The wallet address opening the dispute |
-| `usdtTokenAddress` | ``0x${string}`` | Conditional | Required if the market uses USDT as its base token |
-| `rainTokenAddress` | ``0x${string}`` | Conditional | Required if the market uses RAIN as its base token |
+**The same builder opens appeals.** The first `openDispute` call on an option opens a
+dispute; calling it again on the same market (once the dispute has been resolved and
+the appeal window is open) opens an appeal. The fee is re-read from
+`getDisputeAppealFee` each time, so the appeal fee can differ from the dispute fee —
+on development, `getDisputeAppealFee(1)` reads 10 USDT on an
+undisputed market and 20 USDT on a market that had already been disputed once.
 
-**Returns:** `Promise<RawTransaction[]>`, one or two transactions (approval \+ dispute).
+`getDisputeAppealFee` is a function on the **market contract**, read by the builder
+internally. It is neither a method on the `Rain` class nor exported from
+`rain-sdk-v2` — to display the fee before building, read the contract directly with
+your own viem or ethers client.
 
-## Escalating with an Appeal - buildCreateAppealTx
+## Submitting evidence: the dispute conversation
 
-If an initial dispute doesn't settle the matter, you can escalate the case to a higher-level resolution. While the initial dispute might be handled by automated systems, the appeal process brings in decentralized human oracles to provide a final, manual review. Use `buildCreateAppealTx` to handle this. It follows the same pattern as the dispute builder, including potential token approvals.
+Disputes are argued off-chain through a per-sub-pool conversation. Two authenticated
+REST wrappers cover it. Opening the dispute itself is the on-chain action above
+(`buildOpenDisputeTx`); these endpoints carry the evidence exchange.
 
-```typescript
-const txs = await rain.buildCreateAppealTx({
-  marketId: "664f1a2b...",
-  walletAddress: "0xYourWallet...",
-  usdtTokenAddress: "0xFd086bC7...",
-});
+### `createDisputeMessage`
 
-for (const tx of txs) {
-  await walletClient.sendTransaction(tx);
+```typescript title="signature.ts"
+createDisputeMessage(params: CreateDisputeMessageParams, accessToken: string):
+  Promise<ApiResponse<unknown>>
+```
+
+Raw endpoint: `POST /dispute/create-dispute-message` (JSON, or multipart when
+`files` is present — see below).
+
+| Param         | Type                                                             | Notes                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pool`        | `string`                                                         | Pool `_id`                                                                                                                                                       |
+| `subPool`     | `string`                                                         | Sub-pool **document `_id`**, not the index                                                                                                                       |
+| `role`        | `'creator' \| 'disputer' \| 'proposer'`                          | Your role in the dispute                                                                                                                                         |
+| `messageType` | `'text' \| 'image' \| 'video' \| 'file' \| 'youtube' \| 'mixed'` |                                                                                                                                                                  |
+| `files`       | `(Blob \| File)[]?`                                              | Attachments                                                                                                                                                      |
+| `evidence`    | object                                                           | `{ question?, options, evidenceType, description?, source?, youtubeUrls?, urls? }` where `evidenceType` is `'photo' \| 'video' \| 'pdf' \| 'youtube' \| 'mixed'` |
+
+```typescript title="create-dispute-message.ts"
+// Text-only message
+await rain.createDisputeMessage({
+  pool: '6a60c9487ccdd76caf4c8bdb',      // parent pool document ID
+  subPool: '6a60c9487ccdd76caf4c8bdd',   // sub-pool DOCUMENT ID
+  role: 'disputer',                      // 'creator' | 'disputer' | 'proposer'
+  messageType: 'text',                   // 'text' | 'image' | 'video' | 'file' | 'youtube' | 'mixed'
+  evidence: {
+    options: ['Yes', 'No'],              // required
+    evidenceType: 'photo',               // 'photo' | 'video' | 'pdf' | 'youtube' | 'mixed'
+    question: 'Did it rain in Israel on July 21, 2026?', // optional
+    description: 'Official IMS records show 0 mm',       // optional
+    source: 'https://ims.gov.il/...',                    // optional
+    youtubeUrls: ['https://youtube.com/watch?v=abc123'], // optional
+    urls: ['https://example.com/proof'],                 // optional
+  },
+}, accessToken);
+
+// With file attachments (image / video / PDF)
+await rain.createDisputeMessage({
+  pool: '6a60c9487ccdd76caf4c8bdb',
+  subPool: '6a60c9487ccdd76caf4c8bdd',
+  role: 'creator',
+  messageType: 'image',        // use 'file' for PDFs
+  files: [fileObject],         // (Blob | File)[]
+  evidence: {
+    options: ['Yes', 'No'],
+    evidenceType: 'photo',     // use 'pdf' for PDF files
+  },
+}, accessToken);
+```
+
+When `files` is provided, the SDK sends the request as a **`multipart/form-data`
+upload** — it builds a `FormData` with `pool`, `subPool`, `role` and `messageType`
+as fields, `evidence` as a JSON string, and each entry of `files` appended under
+the `files` field. It deliberately does not set a `Content-Type` header so the
+runtime can add the multipart boundary. `files` accepts `Blob | File` objects, so
+in Node you need a runtime whose `fetch` supports `FormData`/`Blob` (Node 18+),
+not a file path. The per-file limit is 25 MB.
+
+### `getPoolDisputeConvo`
+
+```typescript title="signature.ts"
+getPoolDisputeConvo(params: GetPoolDisputeConvoParams, accessToken?: string):
+  Promise<ApiResponse<unknown>>
+```
+
+Raw endpoint: `GET /dispute/get-pool-dispute-convo/{poolId}/{subPool}?limit&offset`.
+
+| Param     | Type      | Notes                                    |
+| --------- | --------- | ---------------------------------------- |
+| `poolId`  | `string`  | Path param                               |
+| `subPool` | `string`  | Path param — sub-pool **document `_id`** |
+| `limit`   | `number?` | Query param                              |
+| `offset`  | `number?` | Query param                              |
+
+Fetches the conversation for one sub-pool, paginated:
+
+```typescript title="get-dispute-convo.ts"
+const convo = await rain.getPoolDisputeConvo({
+  poolId: '6a60c9487ccdd76caf4c8bdb',
+  subPool: '6a60c9487ccdd76caf4c8bdd', // sub-pool DOCUMENT ID
+  limit: 50,   // optional
+  offset: 0,   // optional
+}, accessToken);
+```
+
+```typescript title="getPoolDisputeConvo — response (empty thread)"
+{
+  statusCode: 200,
+  success: true,                              // extra top-level field
+  message: "Messages fetched successfully.",
+  data: [],                                   // message items when non-empty
+  meta: { limit: 5, offset: 0 }               // extra top-level echo of the query params
 }
 ```
 
-### Parameters (CreateAppealTxParams)
+This endpoint is an envelope outlier: it returns extra top-level `success` and
+`meta` fields beside the standard `{ statusCode, message, data }` — see the
+envelope warning in the [REST overview](/For-Developers/Rain-SDK/API-Reference). The per-message item
+shape is not documented here (the sample thread was empty).
 
-Same as CreateDisputeTxParams.
+## Resolution history
 
-## Requesting a Time Extension - buildExtendTimeTx
-
-Sometimes a complex case needs a bit more breathing room for the oracles to review the evidence. The `buildExtendTimeTx` method allows you to push back the market's oracle timer. This method fetches a signed timestamp from the Rain backend to update the on-chain contract. Because this interacts with our backend systems, you'll need to provide an `accessToken` from a valid `login()` session (see [Authentication](/For-Developers/Rain-SDK/Authentication)).
-
-```typescript
-const tx = await rain.buildExtendTimeTx({
-  marketContractAddress: "0xMarketContract...",
-  walletAddress: "0xYourWallet...",
-  accessToken: "eyJhbGciOi...",
-});
-
-await walletClient.sendTransaction(tx);
+```typescript title="signature.ts"
+getPoolResolutionHistory(params: {
+  poolId: string;
+  subPool: string;
+}, accessToken?: string): Promise<ApiResponse<unknown>>
 ```
 
-### Parameters (ExtendTimeTxParams)
+Returns every resolution event for a sub-pool, grouped by `resolutionRound` — the
+initial resolver decision, dispute outcomes, who proposed what, and the resolver's
+full explanation.
 
-| Parameter | Type | Required | Description |
-| :-- | :-- | :-- | :-- |
-| `marketContractAddress` | ``0x${string}`` | Yes | The market's on-chain contract address |
-| `walletAddress` | ``0x${string}`` | Yes | The wallet requesting the extension |
-| `accessToken` | `string` | Yes | JWT from [rain.login()](/For-Developers/Rain-SDK/Authentication) |
+`subPool` is the sub-pool **document ID** (the 24-hex `_id` string from
+`pool.subPools[n]._id`), **not** the numeric `subPoolIndex`. Passing the numeric index makes the SDK throw
+`API error (400): "subPool" length must be 24 characters long` — the endpoint
+validates that `subPool` is a 24-hex Mongo `_id`. (Similarly, `getPoolDisputeConvo`
+with an index throws `API error (500)` "Cast to ObjectId failed".)
 
-**Returns:** `Promise<RawTransaction>`, a single transaction targeting the oracle contract's extendTime function.
+```typescript title="get-resolution-history.ts"
+const history = await rain.getPoolResolutionHistory({
+  poolId: '6a60c9487ccdd76caf4c8bdb',
+  subPool: '6a60c9487ccdd76caf4c8bdd', // subPools[0]._id, NOT "1"
+});
+```
+
+Response for a market resolved by AI, then disputed and
+re-resolved (trimmed):
+
+```json title="Response (trimmed)"
+{
+  "statusCode": 200,
+  "message": "Pool resolution History fetched successfully",
+  "data": [
+    {
+      "resolutionRound": 0,
+      "events": [
+        {
+          "type": "resolution",
+          "stage": "disputed",
+          "winnerOption": {
+            "optionName": "No",
+            "choiceIndex": 2,
+            "optionId": "6a60c9487ccdd76caf4c8bdf",
+            "decidedBy": "lex",
+            "createdAt": "2026-07-22T13:57:08.180Z"
+          },
+          "explanation": "<h2>Decision Rendered: No</h2><p>...</p>",
+          "createdAt": "2026-07-22T13:57:08.180Z",
+          "resolutionRound": 0,
+          "winnerProposer": {}
+        },
+        {
+          "type": "resolution",
+          "stage": "initial",
+          "winnerOption": {
+            "optionName": "No",
+            "choiceIndex": 2,
+            "optionId": "6a60c9487ccdd76caf4c8bdf",
+            "decidedBy": "olympus-ai",
+            "createdAt": "2026-07-22T13:49:26.905Z"
+          },
+          "explanation": "<h2>Consensus Analysis</h2><p>...</p>",
+          "createdAt": "2026-07-22T13:49:26.905Z",
+          "resolutionRound": 0,
+          "winnerProposer": {
+            "_id": "6a5f62a67ccdd76cafc54b9c",
+            "walletAddress": "0x9318…5550",
+            "role": "creator"
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+Events within a round are ordered newest-first; `stage` distinguishes the `initial` decision
+from later `disputed` outcomes, and `explanation` is an HTML fragment suitable for
+rendering directly.
+
+Dispute lifecycle events are also pushed over Socket.IO: `onDisputeOpened`,
+`onDisputeTimeExtended`, `onAppealOpened`, `onDisputeWinner`, `onAppealWinner`,
+`onDisputeRefund`, `onAppealRefund` — see [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data). Note
+the underlying extend-time event name is spelled `dispute-time-extented` on the wire;
+the misspelling is part of the protocol.
+
+## Related pages
+
+* [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market) — how results get proposed in the first place
+* [Claiming](/For-Developers/Rain-SDK/Claiming) — payouts once the dispute chain ends in `Closed`
+* [Environments](/For-Developers/Rain-SDK/Environments-and-Configuration) — per-environment dispute timers and addresses

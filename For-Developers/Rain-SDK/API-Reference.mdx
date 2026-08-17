@@ -1,442 +1,215 @@
 ---
-title: "API Reference"
-description: "A comprehensive list of methods, parameters, and return types for the Rain SDK."
+title: "API Reference: Overview"
+description: "The REST wrapper: ApiResponse envelope, auth, pagination"
 ---
 
-| Environment | Link |
-| --- | --- |
-| Dev environment API swagger | [https://dev-api.rain.one/api-docs/](https://dev-api.rain.one/api-docs/) |
-| Staging environment API swagger | [https://stg-api.rain.one/api-docs/](https://stg-api.rain.one/api-docs/) |
-| Prod environment API swagger | [https://api.rain.one/api-docs/](https://api.rain.one/api-docs/) |
+The SDK ships more than 80 thin wrappers over Rain's backend REST API (86 as of v2.1.3). They are plain
+`fetch` calls — no wallet, no chain access — so they work anywhere `fetch`
+does. Each endpoint below is documented with a real response shape from the
+development environment. Response examples are trimmed: fields marked "…"
+were omitted for brevity, not absent.
 
-This reference details the available methods on the stateless `Rain` class and the stateful `RainAA` class. All transaction builders return an unsigned `RawTransaction` (`{ to, data, value? }`) that must be executed by a wallet or smart account.
+## Two ways to call every endpoint
 
-## Market Queries
+Every REST endpoint is exposed twice:
 
-Methods to fetch data about active and past markets directly from the protocol API and on-chain diamond proxy.
+1. **As a method on `Rain`** — the instance supplies the base URL from its
+   `environment`, and you pass the JWT `accessToken` as the **last argument**:
 
-### `getPublicMarkets(params)`
+```typescript title="rain-method.ts"
+import { Rain } from 'rain-sdk-v2';
 
-Browse markets based on specific filters.
+const rain = new Rain({ environment: 'development' });
 
-```typescript
-const markets = await rain.getPublicMarkets({
-  limit: 12,
-  offset: 0,
-  sortBy: 'Liquidity', // 'Liquidity' | 'Volumn' | 'latest'
-  status: 'Live', // 'Live' | 'Trading' | 'Closed' | ...
-  creator: '0x...', // Optional — filter by creator
-});
-// Returns: Market[]
-// { id, title, totalVolume, status, contractAddress, poolOwnerWalletAddress }
+// public endpoint — token optional
+const pools = await rain.getPublicPools({ limit: 10 });
+
+// authenticated endpoint — token is the last argument
+const orders = await rain.getUserOrders({ filter: 'open' }, accessToken);
 ```
 
-### `getMarketDetails(marketId)`
+2. **As a standalone function** — importable directly from `rain-sdk-v2`,
+   taking an `ApiConfig` as the last argument. Useful when you don't want a
+   `Rain` instance (e.g. serverless handlers):
 
-Combines Rain API data with on-chain reads from the diamond proxy to return full market data.
+```typescript title="standalone-function.ts"
+import { getPublicPools, getUserOrders, type ApiConfig } from 'rain-sdk-v2';
 
-```typescript
-const details = await rain.getMarketDetails('698c8f116e985bbfacc7fc01');
-// Returns: MarketDetails
-// {
-// id, title, status, contractAddress,
-// options: [{ choiceIndex, optionName, currentPrice, totalFunds, totalVotes }],
-// poolState, numberOfOptions, startTime, endTime, oracleEndTime,
-// allFunds, allVotes, totalLiquidity, winner, poolFinalized,
-// isPublic, baseToken, baseTokenDecimals, poolOwner, resolver,
-// resolverIsAI, isDisputed, isAppealed
-// }
+const config: ApiConfig = {
+  apiUrl: 'https://dev2-api.rain.one',
+  accessToken, // optional; only needed for authenticated endpoints
+};
+
+const pools = await getPublicPools({ limit: 10 }, config);
+const orders = await getUserOrders({ filter: 'open' }, config);
 ```
 
-### `getMarketPrices(marketId)`
-
-Fetch the current option prices. The `currentPrice` is in 1e18, so divide by 1e18 for the decimal representation (e.g., `0.65` = 65%).
-
-```typescript
-const prices = await rain.getMarketPrices('698c8f116e985bbfacc7fc01');
-// Returns: OptionPrice[]
-// [{ choiceIndex: 0, optionName: 'Yes', currentPrice: 650000000000000000n }]
-```
-
-### `getMarketVolume(marketId)`
-
-Returns the volume breakdown for a market.
-
-```typescript
-const volume = await rain.getMarketVolume('698c8f116e985bbfacc7fc01');
-// Returns: MarketVolume
-// { marketId, contractAddress, totalVolume, optionVolumes: [{ choiceIndex, optionName, volume }] }
-```
-
-### `getMarketLiquidity(marketId)`
-
-Returns the current liquidity and order book state.
-
-```typescript
-const liq = await rain.getMarketLiquidity('698c8f116e985bbfacc7fc01');
-// Returns: MarketLiquidity
-// { marketId, contractAddress, totalLiquidity, allFunds,
-// optionLiquidity: [{ choiceIndex, optionName, totalFunds, firstBuyOrderPrice, firstSellOrderPrice }] }
-```
-
-### ID & Address Lookups
-
-Convert between a market's ID and its contract address.
-
-```typescript
-const address = await rain.getMarketAddress('698c8f116e985bbfacc7fc01');
-const id = await rain.getMarketId('0xd262abd3d58038e15736Ec32c4F7b020C2B21dB5');
-```
-
-### `getProtocolStats()`
-
-Fetch protocol-wide metrics.
-
-```typescript
-const stats = await rain.getProtocolStats();
-// Returns: ProtocolStats
-// { tvl, totalVolume, activeMarkets, totalMarkets, uniqueTraders }
-```
-
----
-
-## Transaction Builders
-
-Synchronous methods that construct the `to`, `data`, and `value` payloads for blockchain execution. They do not send transactions.
-
-### Approvals
-
-`Rain.buildApprovalTx` requires an explicit `amount` for every call. We don't use infinite approvals because they bypass spending-cap enforcement in ERC-4337 session-key policies. This is especially relevant for setups like Alchemy Modular Account v2's `erc20-token-transfer` permission, where precise caps prevent falling back on weaker permissions that lack spend tracking.
-
-You'll need to pass the exact required amount as a `bigint`, and any values `<= 0n` will be rejected. For internal SDK methods like `buildCreateMarketTx`, `buildDisputeTx`, or `buildAppealTx`, the protocol handles these requirements automatically.
-
-```typescript
-// buildApprovalTx(params) — ERC20 approve
-const tx = rain.buildApprovalTx({
-  tokenAddress: '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9', // USDT
-  spender: '0x...', // market contract address
-  amount: 100_000_000n, // Required - must be a bigint > 0n
-});
-```
-
-### Creating a Market
-
-Returns an array: `[approveTx, createTx]` if approval is needed, or `[createTx]` if already approved.
-
-```typescript
-// buildCreateMarketTx(params) — Create a market
-const txs = await rain.buildCreateMarketTx({
-  marketQuestion: 'Will BTC hit 100k?',
-  marketOptions: ['Yes', 'No'],
-  marketTags: ['crypto', 'bitcoin'],
-  marketDescription: 'Prediction market for BTC price',
-  isPublic: true,
-  isPublicPoolResolverAi: false,
-  creator: '0x996ea23940f4a01610181D04bdB6F862719b63f0',
-  startTime: 1770836400n,
-  endTime: 1770922800n,
-  no_of_options: 2n,
-  inputAmountWei: 100_000_000n, // 100 USDT (min 10 tokens)
-  barValues: [50, 50], // Initial probability distribution (%)
-  baseToken: '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9',
-  tokenDecimals: 6,
-});
-```
-
-### Trading Options
-
-```typescript
-// buildBuyOptionRawTx(params) — Market buy
-const tx = rain.buildBuyOptionRawTx({
-  marketContractAddress: '0x...',
-  selectedOption: 1n, // Option index (bigint)
-  buyAmountInWei: 10_000_000n, // 10 USDT
-});
-
-// buildLimitBuyOptionTx(params) — Limit buy order
-const limitTx = rain.buildLimitBuyOptionTx({
-  marketContractAddress: '0x...',
-  selectedOption: 1,
-  pricePerShare: 500000000000000000n, // 0.50 in 1e18
-  buyAmountInWei: 10_000_000n,
-  tokenDecimals: 6,
-});
-
-// buildSellOptionTx(params) — Place sell order
-const sellTx = rain.buildSellOptionTx({
-  marketContractAddress: '0x...',
-  selectedOption: 1,
-  pricePerShare: 0.75, // Target price (0-1)
-  shares: 5_000_000n, // Shares to sell
-  tokenDecimals: 6,
-});
-
-// buildCancelBuyOrdersTx(params) / buildCancelSellOrdersTx(params) — Cancel orders
-const cancelTx = rain.buildCancelBuyOrdersTx({
-  marketContractAddress: '0x...',
-  orders: [
-    { option: 1, price: 0.5, orderID: 1n },
-    { option: 1, price: 0.6, orderID: 2n },
-  ],
-});
-```
-
-### Liquidity & Claims
-
-```typescript
-// buildAddLiquidityTx(params) — Provide liquidity
-const addLiqTx = rain.buildAddLiquidityTx({
-  marketContractAddress: '0x...',
-  liquidityAmountInWei: 100_000_000n, // 100 USDT
-});
-// Note: Liquidity is locked until market resolution. LPs recover their share via buildClaimTx.
-
-// buildClaimTx(params) — Claim winnings
-const claimTx = await rain.buildClaimTx({
-  marketId: '698c8f116e985bbfacc7fc01',
-  walletAddress: '0x996ea23940f4a01610181D04bdB6F862719b63f0',
-});
-```
-
-### Smart Account Fund Management
-
-```typescript
-// buildDepositToSmartAccountTx(params) — Deposit: EOA → Smart Account
-const depositTx = rain.buildDepositToSmartAccountTx({
-  tokenAddress: '0x...USDT',
-  smartAccountAddress: '0x...smartAccount',
-  amount: 50_000_000n,
-});
-
-// buildWithdrawFromSmartAccountTx(params) — Withdraw: Smart Account → EOA
-const withdrawTx = rain.buildWithdrawFromSmartAccountTx({
-  tokenAddress: '0x...USDT',
-  eoaAddress: '0x...eoa',
-  amount: 50_000_000n,
-});
-```
-
----
-
-## Positions & Portfolio
-
-Methods to read user-specific on-chain data.
-
-```typescript
-// getPositions(address) — All positions across markets
-const positions = await rain.getPositions('0x...');
-// Returns: PositionsResult
-// { address, markets: [{ marketId, title, status, contractAddress,
-// options: [{ choiceIndex, optionName, shares, sharesInEscrow, amountInEscrow, currentPrice }],
-// userLiquidity, claimed, dynamicPayout }] }
-
-// getPositionByMarket(address, marketId) — Single market position
-const pos = await rain.getPositionByMarket('0x...', '698c8f116e985bbfacc7fc01');
-
-// getLPPosition(address, marketId) — LP position details
-const lp = await rain.getLPPosition('0x...', '698c8f116e985bbfacc7fc01');
-// Returns: LPPosition
-// { marketId, title, status, contractAddress,
-// userLiquidity, totalLiquidity, poolShareBps, liquidityShareBps }
-
-// getPortfolioValue(params) — Aggregate portfolio
-const portfolio = await rain.getPortfolioValue({
-  address: '0x...',
-  tokenAddresses: ['0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9'], // USDT
-});
-// Returns: PortfolioValue
-// { address, tokenBalances, positions: [{ marketId, title, dynamicPayout, totalPositionValue }],
-// totalPositionValue }
-```
-
-Note on `dynamicPayout`: This returns a per-option array. For example, \[0, 804164316, 0, 0\] means there is a ~804 USDT payout if option 1 wins.
-
----
-
-## Account Management
-
-```typescript
-// getSmartAccountBalance(params) — Token balances
-const balance = await rain.getSmartAccountBalance({
-  address: '0x...',
-  tokenAddresses: ['0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9'],
-});
-// Returns: AccountBalanceResult { address, balances: [{ token, balance, decimals }] }
-
-// getEOAFromSmartAccount(smartAccountAddress) — Reverse lookup
-const eoa = await rain.getEOAFromSmartAccount('0x...smartAccount');
-// Returns: '0x...eoa'
-```
-
----
-
-## Transaction History & Analytics
-
-These methods require `subgraphUrl` in the constructor config (or per-method override).
-
-```typescript
-// getTransactions(params) — Wallet transaction history
-const txs = await rain.getTransactions({
-  address: '0x...',
-  first: 20,
-  skip: 0,
-  orderBy: 'timestamp',
-  orderDirection: 'desc',
-});
-
-// getTransactionDetails(params) — Decode a single transaction
-const details = await rain.getTransactionDetails({ txHash: '0x...' });
-
-// getMarketTransactions(params) — All trades on a market
-const trades = await rain.getMarketTransactions({
-  marketAddress: '0x...',
-  first: 50,
-});
-
-// getTradeHistory(params) — User trades on a specific market
-const history = await rain.getTradeHistory({
-  address: '0x...',
-  marketAddress: '0x...',
-});
-
-// getPriceHistory(params) — OHLC candle data
-const candles = await rain.getPriceHistory({
-  marketAddress: '0x...',
-  interval: '1h', // '5m' | '15m' | '1h' | '4h' | '1d'
-  option: 0,
-});
-
-// getPnL(params) — Realized & unrealized P&L
-const pnl = await rain.getPnL({
-  address: '0x...',
-  marketId: '...', // Optional — omit for aggregate
-});
-
-// getLeaderboard(params) — Top traders
-const leaders = await rain.getLeaderboard({
-  timeframe: '7d', // '24h' | '7d' | '30d' | 'all'
-  sortBy: 'pnl', // 'pnl' | 'volume' | 'winRate'
-  first: 10,
-});
-```
-
----
-
-## WebSocket Subscriptions
-
-These methods require `wsRpcUrl` in the constructor config.
-
-```typescript
-// subscribeToMarketEvents(params) — Live on-chain events
-const unsubscribeEvents = rain.subscribeToMarketEvents({
-  marketAddress: '0x...',
-  eventNames: ['EnterOption', 'Sync'], // Optional filter — omit for all events
-  onEvent: (event) => {
-    console.log(event.eventName, event.args);
-  },
-  onError: (err) => console.error(err),
-});
-
-// subscribePriceUpdates(params) — Real-time price feed
-const unsubscribePrices = rain.subscribePriceUpdates({
-  marketAddress: '0x...',
-  onPriceUpdate: (update) => {
-    // update.prices: OptionPrice[] — fresh prices after each trade
-    // update.triggeredBy: MarketTradeEvent — the event that caused the update
-    console.log(update.prices);
-  },
-  onError: (err) => console.error(err),
-});
-
-// Stop listening & Cleanup
-unsubscribeEvents();
-unsubscribePrices();
-await rain.destroyWebSocket();
-```
-
----
-
-## RainAA - Account Abstraction
-
-RainAA manages Alchemy smart accounts with gas sponsorship.
-
-```typescript
-import { RainAA } from '@buidlrrr/rain-sdk';
-import { arbitrum } from 'viem/chains';
-
-const rainAA = new RainAA({
-  walletClient: yourWalletClient, // viem WalletClient
-  alchemyApiKey: 'your-alchemy-key',
-  paymasterPolicyId: 'your-policy-id',
-  chain: arbitrum,
-  rpcUrl: 'https://...', // Optional
-});
-
-// Connect — derives smart account from EOA
-const smartAccountAddress = await rainAA.connect();
-
-// Accessors
-rainAA.address; // Smart account address (throws if not connected)
-rainAA.client; // Underlying AA client (throws if not connected)
-
-// Disconnect
-rainAA.disconnect();
-```
-
-## Key Types
-
-```typescript
-// Core transaction type - returned by all builders
-interface RawTransaction {
-  to: `0x${string}`;
-  data: `0x${string}`;
-  value?: bigint;
+```typescript title="ApiConfig (dist/api/types.d.ts)"
+interface ApiConfig {
+  apiUrl: string;
+  accessToken?: string;
 }
-
-// Market from listing endpoint
-interface Market {
-  id: string;
-  title: string;
-  totalVolume: string;
-  status: MarketStatus;
-  contractAddress?: string;
-}
-
-// Full market details (API + on-chain)
-interface MarketDetails {
-  id: string;
-  title: string;
-  status: MarketStatus;
-  contractAddress: `0x${string}`;
-  options: MarketOption[];
-  poolState: number;
-  numberOfOptions: bigint;
-  startTime: bigint;
-  endTime: bigint;
-  totalLiquidity: bigint;
-  // ... and more
-}
-
-// Position data per market
-interface MarketPosition {
-  marketId: string;
-  title: string;
-  options: OptionPosition[];
-  userLiquidity: bigint;
-  claimed: boolean;
-  dynamicPayout: bigint[];
-}
-
-// WebSocket event payload
-interface MarketTradeEvent {
-  eventName: MarketEventName;
-  marketAddress: `0x${string}`;
-  blockNumber: bigint;
-  transactionHash: `0x${string}`;
-  logIndex: number;
-  args: Record<string, unknown>;
-}
-
-type MarketStatus = 'Live' | 'New' | 'WaitingForResult' | 'UnderDispute' |
-'UnderAppeal' | 'ClosingSoon' | 'InReview' | 'InEvaluation' | 'Closed' | 'Trading';
 ```
+
+Both surfaces hit the same endpoints and return the same payloads. The rest
+of this section documents the `Rain`-method signatures; the standalone
+variant always has the same name with `config: ApiConfig` in place of the
+trailing `accessToken`.
+
+## Base URLs
+
+The base URL is picked by the `environment` you pass to `new Rain(...)`
+(default `'development'`), or by `ApiConfig.apiUrl` for standalone calls:
+
+| Environment   | `apiUrl`                     |
+| ------------- | ---------------------------- |
+| `development` | `https://dev2-api.rain.one`  |
+| `stage`       | `https://stg2-api.rain.one`  |
+| `production`  | `https://prod2-api.rain.one` |
+
+See [Environments](/For-Developers/Rain-SDK/Environments-and-Configuration) for the full per-environment
+config (factory addresses, tokens, dispute timers).
+
+## The `ApiResponse` envelope
+
+Every wrapper resolves to `ApiResponse<T>`:
+
+```typescript title="ApiResponse (dist/api/types.d.ts)"
+interface ApiResponse<T = unknown> {
+  statusCode: number;   // mirrors the HTTP status, e.g. 200
+  message: string;      // human-readable, e.g. "Public pool list fetched successfully"
+  data?: T;             // the payload — most endpoints
+  details?: unknown;    // the payload — a handful of endpoints
+}
+```
+
+<Warning>
+  The backend is not perfectly consistent about the envelope. For example:
+
+  * **Payload under `details`, not `data`**: `getUserTotalInvestment`,
+    `getUserOverallInvestment`, `getTotalBurned`, `getBurnPerPool`.
+  * **Extra top-level field**: `checkTokenExpiration` returns
+    `{ statusCode, message, isExpired }` — `isExpired` sits beside the
+    envelope, not inside `data`.
+  * **Extra top-level fields**: `getPoolDisputeConvo` returns
+    `success: boolean` and a `meta: { limit, offset }` echo beside the
+    envelope.
+  * **No envelope at all**: `login`, `getUserHistory`, `getUserPoints`, and
+    `getUserPointsGraph` return the raw payload with no
+    `statusCode`/`message` wrapper.
+
+  Check the response shape on each method's page before destructuring.
+</Warning>
+
+## Authentication
+
+Authenticated endpoints expect a JWT in the `Authorization: Bearer <token>`
+header. The SDK builds this header for you from the `accessToken` argument
+(or `ApiConfig.accessToken`). You get the token from
+[`rain.login(...)`](/For-Developers/Rain-SDK/Authentication), which signs in — or registers
+on first call — and returns `{ accessToken, userId }`.
+
+Exception: `checkTokenExpiration` passes the token as a `?token=` query
+parameter instead of the Authorization header — the header is ignored by
+that endpoint (Bearer-only requests 401). See the note on
+[`checkTokenExpiration`](/For-Developers/Rain-SDK/REST-Users-Social) for details and the
+security caveat.
+
+Whether a token is required is encoded in each method's signature:
+
+* `accessToken: string` (required) — the endpoint operates on *your* user
+  (e.g. `getUserOrders`, `getPoolListingByCreator`, `calculateUserPNL`).
+* `accessToken?: string` (optional) — the endpoint is public
+  (e.g. `getPublicPools`, `getOrderBook`, `getPoolById`).
+
+  One known exception: `findUserByWalletAddress` is typed with an optional
+  token but the live backend returns 401 (`"No auth token"`) without one —
+  treat it as auth-required. This is a Rain-side signature bug; the other
+  optional-token endpoints named above (`getPublicPools`, `getOrderBook`,
+  `getPoolById`) are genuinely public.
+
+## Pagination
+
+Two request conventions coexist — **which one an endpoint uses is fixed per
+endpoint**, so check its params type rather than assuming:
+
+* **`limit` / `offset`** — most listings: `getPublicPools`,
+  `getCommentsListing`, `getUserHistory`, `getPoolActivity`,
+  `getUserOrders`, `getOrderBook`, `getPoolDisputeConvo`, …
+* **`page` / `limit`** — the newer social endpoints: `getNotifications`
+  (`{ page, limit, status }`), `getFollowers` / `getFollowing`
+  (`{ userId, page, limit }`), `getBookmarks` (`{ page, limit }`).
+
+Response metadata also varies by endpoint:
+
+| Style                                  | Example endpoints                                                     | Shape                                                  |
+| -------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------ |
+| `count` + `pages`                      | `getPublicPools`, `getUserOrders`, `getOrdersListingByPool`           | `{ ..., count: 298, pages: 60 }`                       |
+| `total` + `pages` + `currentPage`      | `getPoolActivity`, `getUserInvestedPools`, `getTopHolders` (see note) | `{ ..., total: 7, pages: 3, currentPage: 1 }`          |
+| `total` + `page` + `pages` + `hasMore` | `getFollowers`, `getFollowing`, `getBookmarks`                        | `{ ..., total: 0, page: 1, pages: 0, hasMore: false }` |
+| `pagination` object                    | `getUserHistory`                                                      | `{ pagination: { total, offset, limit, totalPages } }` |
+
+Note: `getTopHolders` uses this style **nested per side** —
+`data.yes.{holders, total, pages, currentPage}` and `data.no.{…}` — not at
+the top level of `data`.
+
+Query parameters that are `undefined` or `null` are dropped from the URL, so
+partial params objects are safe.
+
+## Error behavior
+
+The wrappers **throw** on any non-2xx response — they never resolve with an
+error envelope. The thrown value is a plain `Error` whose message embeds the
+status and the raw response body:
+
+```text
+API error (<status>): <response body text>
+```
+
+For example:
+
+```text title="404 — empty state, not failure"
+API error (404): {"statusCode":404,"message":"No investments found for this user in the specified pool"}
+```
+
+```text title="404 — token not whitelisted"
+API error (404): {"msg":"Token not found in whitelist"}
+```
+
+<Warning>
+  **Treat some 404s as empty states.** `getPnlByPoolId` returns HTTP 404 when
+  the user simply has no investments in the pool, and `getTokenPrice` returns
+  404 for any token outside the price whitelist (the dev mock USDT is not
+  whitelisted). Wrap these calls in try/catch and map 404 to "no data" rather
+  than surfacing an error.
+</Warning>
+
+Error bodies follow the same `{ statusCode, message }` JSON shape as the
+success envelope (`getTokenPrice`'s `{ msg }` is the known outlier); 401s
+add endpoint-specific extras:
+
+```text title="401 — missing token (findUserByWalletAddress)"
+API error (401): {"statusCode":401,"message":"No auth token","details":{"reason":"Error"}}
+```
+
+```text title="401 — token not in query param (checkTokenExpiration)"
+API error (401): {"statusCode":401,"message":"Token not provided","isExpired":true}
+```
+
+400 (validation) responses are thrown through the same
+`API error (<status>): <body>` mechanism, but their exact body shapes are
+not documented here and may differ from the examples above.
+
+To pre-empt 401s, `checkTokenExpiration(accessToken)` returns
+`{ statusCode, message, isExpired }` for a cheap token-validity probe.
+
+## Conventions that apply everywhere
+
+* All ids (`poolId`, `subPool`, `commentId`, `orderId`, `userId`, …) are
+  Mongo ObjectIds — 24-char hex strings — not on-chain values. See
+  [Pools & sub-pools](/For-Developers/Rain-SDK/Pools-and-Subpools).
+* Token amounts in REST responses are plain JSON numbers in the pool
+  token's smallest unit (e.g. `109523808` = 109.523808 USDT at 6 decimals),
+  unlike the on-chain reads which return `bigint`.
+* Prices in REST responses are decimal fractions (`0.5` = 50%) with a
+  parallel `percentage` field — not the 1e18-scaled bigints used on-chain.

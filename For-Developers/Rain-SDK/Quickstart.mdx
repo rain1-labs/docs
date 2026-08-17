@@ -1,0 +1,162 @@
+---
+title: "Quickstart"
+description: "Install, initialize, fetch markets, and build your first trade in minutes"
+---
+
+This guide takes you from zero to a built (and optionally executed) trade against the Rain **development** environment. Everything except the final execution step runs fine in plain Node — no wallet or browser required.
+
+<Steps>
+  <Step title="Install the SDK">
+    ```bash
+    npm install rain-sdk-v2 viem
+    ```
+
+    `rain-sdk-v2` is **ESM-only** (`"type": "module"`) — use `import`, not `require`. npm ≥ 7 installs the peer dependencies automatically. Of them, **viem is always required** — the core `Rain` class imports it for encoding and on-chain reads, even server-side. The Alchemy account-kit packages are lazy-loaded and only actually needed if you use [RainAA smart accounts](/For-Developers/Rain-SDK/Account-Abstraction).
+  </Step>
+
+  <Step title="Initialize Rain">
+    ```typescript title="init.ts"
+    import { Rain } from 'rain-sdk-v2';
+
+    const rain = new Rain({
+      environment: 'development', // 'development' | 'stage' | 'production' (default: 'development')
+      rpcUrl: 'https://arb1.arbitrum.io/rpc', // recommended — see warning below
+    });
+
+    console.log(rain.getEnvironmentConfig().apiUrl); // https://dev2-api.rain.one
+    ```
+
+    <Warning>
+      If you omit `rpcUrl`, the SDK picks a **random public Arbitrum RPC** for the instance. Fine for experiments; for anything serious, pass your own RPC endpoint. See [Environments](/For-Developers/Rain-SDK/Environments-and-Configuration).
+    </Warning>
+  </Step>
+
+  <Step title="Fetch public pools">
+    Every REST wrapper returns an `ApiResponse<T>` envelope: `{ statusCode, message, data?, details? }`.
+
+    ```typescript title="fetch-pools.ts"
+    const res = await rain.getPublicPools({ limit: 5, status: 'Live' });
+
+    // data is typed `unknown` on this endpoint — shape: { pools, count, pages }
+    const { pools, count, pages } = res.data as {
+      pools: any[]; count: number; pages: number;
+    };
+    for (const pool of pools) {
+      console.log(pool.question, pool.contractAddress, pool.status);
+    }
+    ```
+
+    A Rain market is called a **pool**. Each pool holds `subPools[]`, and each sub-pool holds `options[]` with live prices and percentages. The REST `_id` fields are Mongo ObjectIds used by the API; `contractAddress` is what you pass to on-chain reads and transaction builders. See [Pools and sub-pools](/For-Developers/Rain-SDK/Pools-and-Subpools).
+  </Step>
+
+  <Step title="Build an enter-option transaction">
+    Pick a **Live** pool from the previous step and build an unsigned buy of its first option's **Yes** side. Amounts are in the pool token's base units — dev USDT (`USDTm`) has **6 decimals**, so `5_000_000n` is 5 USDT.
+
+    ```typescript title="enter-option.ts — continues from step 3"
+    import { OptionSide } from 'rain-sdk-v2';
+
+    const walletAddress = '0xYourWalletAddress'; // the address that will send the txs
+
+    // `rain` and `pools` come from steps 2 and 3 — dev pools are short-lived,
+    // so always fetch a current one rather than hardcoding an address.
+    const pool = pools[0];
+
+    const txs = await rain.buildEnterOptionTx({
+      marketContractAddress: pool.contractAddress,
+      selectedOption: 1n,          // options are 1-BASED: 1n = first option
+      optionSide: OptionSide.Yes,  // Yes = 1, No = 2
+      buyAmountInWei: 5_000_000n,  // 5 USDT (6 decimals)
+      slippageTolerance: 5n,       // 5%
+      deadline: BigInt(Math.floor(Date.now() / 1000) + 600), // absolute unix timestamp (seconds); omit for the default now + 10 min
+      walletAddress,
+    });
+
+    // RawTransaction[]: index 0 may be an ERC-20 approval tx if your
+    // allowance is insufficient — always send them in order.
+    console.log(txs.map((tx) => tx.to));
+    ```
+
+    Each element is a `RawTransaction`: `{ to, data, value? }`. Nothing has been signed or sent yet.
+  </Step>
+
+  <Step title="Execute the transactions">
+    `Rain` never signs. Execute the built transactions with whatever wallet layer you use:
+
+    <CodeGroup>
+      ```typescript title="execute-viem.ts (Node)"
+      import { createWalletClient, createPublicClient, http } from 'viem';
+      import { privateKeyToAccount } from 'viem/accounts';
+      import { arbitrum } from 'viem/chains';
+
+      const account = privateKeyToAccount(process.env.PRIVATE_KEY as `0x${string}`);
+      const rpc = http('https://arb1.arbitrum.io/rpc');
+      const walletClient = createWalletClient({ account, chain: arbitrum, transport: rpc });
+      const publicClient = createPublicClient({ chain: arbitrum, transport: rpc });
+
+      for (const tx of txs) {
+        const hash = await walletClient.sendTransaction({
+          to: tx.to,
+          data: tx.data,
+          value: tx.value ?? 0n,
+        });
+        await publicClient.waitForTransactionReceipt({ hash }); // approval must land first
+        console.log('sent', hash);
+      }
+      ```
+
+      ```typescript title="execute-rainaa.ts (browser only)"
+      import { RainAA } from 'rain-sdk-v2';
+      import { createWalletClient, custom } from 'viem';
+      import { arbitrum } from 'viem/chains';
+
+      // A viem WalletClient backed by the user's injected wallet (e.g. MetaMask)
+      const walletClient = createWalletClient({
+        chain: arbitrum,
+        transport: custom(window.ethereum),
+      });
+
+      const aa = new RainAA({
+        walletClient,
+        chain: arbitrum,
+        alchemyApiKey: 'YOUR_ALCHEMY_KEY',   // required
+        paymasterPolicyId: 'YOUR_POLICY_ID', // required — gas-sponsorship policy; the constructor throws without it
+      });
+
+      await aa.connect();                    // no popup; rehydrates a valid session if one exists
+      if (!aa.hasActiveSession) {
+        await aa.grantSession();             // one-time wallet popup to grant a session key
+      }
+
+      for (const tx of txs) {
+        const hash = await aa.sendTransaction(tx); // no popup per tx
+        console.log('sent', hash);
+      }
+      ```
+    </CodeGroup>
+
+    `RainAA` is **browser-only** — it persists session keys in IndexedDB and talks to the user's wallet. On a server, use the viem (or ethers) path.
+
+    Not sure which path fits your app? See the [executor comparison table](/For-Developers/Rain-SDK/Architecture#execution-options) — smart account for end-user browser apps, your own key for bots and backends.
+  </Step>
+</Steps>
+
+## Next steps
+
+<CardGroup>
+  <Card title="Architecture" icon="diagram-project" href="/For-Developers/Rain-SDK/Architecture">
+    How the build/execute split works end to end.
+  </Card>
+
+  <Card title="Conventions" icon="ruler" href="/For-Developers/Rain-SDK/Conventions">
+    1-based options, 1e18 prices, slippage, deadlines.
+  </Card>
+
+  <Card title="Authentication" icon="key" href="/For-Developers/Rain-SDK/Authentication">
+    Log in with a wallet signature to unlock the authenticated REST methods.
+  </Card>
+
+  <Card title="Trading" icon="arrow-trend-up" href="/For-Developers/Rain-SDK/Trading-and-positions">
+    The two trading models in depth: [AMM](/For-Developers/Rain-SDK/Trading-and-positions) and the
+    [order book](/For-Developers/Rain-SDK/Order-Book).
+  </Card>
+</CardGroup>

@@ -1,0 +1,187 @@
+---
+title: "API: Orders"
+description: "Order book and user order queries"
+---
+
+Read endpoints under `/orders/*` for order-book markets. These return the
+backend's *indexed* view of the book — for the authoritative on-chain state
+(price levels, escrow, order existence) use the contract reads documented in
+[Order book](/For-Developers/Rain-SDK/Order-Book). Orders are *placed* on-chain via
+`buildPlaceBuyOrderTx` / `buildPlaceSellOrderTx`, never through REST.
+
+On AMM-model markets the on-chain order-book reads return zeros/empty
+(and `getUserActiveBuyOrders`/`getUserActiveSellOrders` revert on every
+deployed market — see [Order book](/For-Developers/Rain-SDK/Order-Book)). The REST endpoints
+on this page never revert — they just return empty data — so they are the
+reliable surface for user-order queries on any pool.
+
+## Book views
+
+<AccordionGroup>
+  <Accordion title="getOrderBook — GET /orders/order-book?pool=…">
+    ```typescript
+    getOrderBook(params: OrderBookParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type      | Notes                                                    |
+    | -------- | --------- | -------------------------------------------------------- |
+    | `pool`   | `string`  | Pool `_id` (note the param name is `pool`, not `poolId`) |
+    | `limit`  | `number?` |                                                          |
+    | `offset` | `number?` |                                                          |
+
+    Aggregated bid/ask levels, one entry per option side:
+
+    ```typescript title="getOrderBook — response"
+    {
+      statusCode: 200,
+      message: "Order book fetched successfully",
+      data: [
+        {
+          option: "1",                       // the SIDE (choiceIndex) — the market option is subPoolIndex
+          optionDetailsId: "6a60c9487ccdd76caf4c8bde",
+          optionDetail: { optionName: "Yes", choiceIndex: 1, _id: "…" },
+          subPool: "6a60c9487ccdd76caf4c8bdd",   // sub-pool document _id
+          subPoolIndex: 1,                   // the market option (1-based)
+          bids: [],                          // same level shape as asks
+          asks: [
+            {
+              pricePerShare: 0.5,            // decimal 0..1
+              side: 1,                       // 1 = Yes, 2 = No
+              subPool: "6a60c9487ccdd76caf4c8bdd",
+              totalShares: 90476192,         // token smallest units
+              count: 1,                      // orders aggregated at this level
+              optionDetail: { optionName: "Yes", choiceIndex: 1, _id: "…" },
+              optionDetailsId: "6a60c9487ccdd76caf4c8bde",
+              earliestOrder: "2026-07-22T13:44:40.486Z"
+            }
+          ],
+          sumOfAllSharesBids: 0,
+          sumOfAllSharesAsks: 90476192
+        }
+      ]
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getOrdersListingByPool — GET /orders/orders-listing-by-pool?pool=…">
+    ```typescript
+    getOrdersListingByPool(params: OrdersListingByPoolParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type      |
+    | -------- | --------- |
+    | `pool`   | `string`  |
+    | `limit`  | `number?` |
+    | `offset` | `number?` |
+
+    Flat listing of individual orders (all users) in a pool — the trade-history
+    view, including filled orders:
+
+    ```typescript title="getOrdersListingByPool — response"
+    {
+      statusCode: 200,
+      message: "Order book fetched successfully",
+      data: {
+        orders: [
+          {
+            _id: "6a60c9ee7ccdd76caf4cccb0",
+            user: "6a5f62a67ccdd76cafc54b9c",
+            pool: "6a60c9487ccdd76caf4c8bdb",
+            subPool: "6a60c9487ccdd76caf4c8bdd",
+            subPoolIndex: 1,
+            quantity: 9523808,               // token smallest units
+            pricePerShare: 0.5,
+            status: "filled",
+            externalID: "11312411614788953043123608763369737924560005914843659309316141644438451183853/0x6c863d073bb5818c3420b9241f424770e30a488998961997932272398d4882c2/11",
+            side: 1,                         // 1 = Yes, 2 = No
+            orderType: "sell",               // "buy" | "sell"
+            autoCancelled: boolean,
+            createdAt: "2026-07-22T13:47:26.845Z",
+            updatedAt: "2026-07-22T13:47:26.845Z",
+            optionDetail: { optionName: "Yes", choiceIndex: 1, _id: "…" }
+          }
+        ],
+        count: 3,
+        pages: 1
+      }
+    }
+    ```
+
+    `externalID` is a composite string
+    `"<on-chain order id>/<transaction hash>/<n>"`. The **first segment**
+    (decimal) is the on-chain order id — `BigInt(externalID.split('/')[0])` is
+    what you'd pass to `checkOrderExists` or the cancel builders; passing the
+    raw string cannot work (`checkOrderExists` takes `orderID: bigint`).
+
+    The third segment (`11` above, possibly a log/event index) is unconfirmed by Rain — don't rely on its meaning being stable.
+  </Accordion>
+</AccordionGroup>
+
+## Your orders
+
+<AccordionGroup>
+  <Accordion title="getUserOrders — GET /orders/get-user-orders (auth required)">
+    ```typescript
+    getUserOrders(params: GetUserOrdersParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type                        | Notes                       |
+    | -------- | --------------------------- | --------------------------- |
+    | `filter` | `'open' \| 'orderHistory'?` | Open orders vs full history |
+    | `limit`  | `number?`                   |                             |
+    | `offset` | `number?`                   |                             |
+
+    Your orders across all pools:
+
+    ```typescript title="getUserOrders — response (empty account)"
+    {
+      statusCode: 200,
+      message: "User orders fetched successfully",
+      data: {
+        orders: [],   // same order shape as getOrdersListingByPool
+        count: 0,
+        pages: 0
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getUserOrderByPoolId — GET /orders/get-user-order-by-poolId/{poolId} (auth required)">
+    ```typescript
+    getUserOrderByPoolId(params: GetUserOrderByPoolIdParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type                        | Notes           |
+    | -------- | --------------------------- | --------------- |
+    | `poolId` | `string`                    | In the URL path |
+    | `filter` | `'open' \| 'orderHistory'?` | Query param     |
+
+    Your orders in one pool. Note `data` is a bare array here — no
+    `count`/`pages` wrapper:
+
+    ```typescript title="getUserOrderByPoolId — response (empty account)"
+    {
+      statusCode: 200,
+      message: "User order fetched successfully",
+      data: []      // same order shape as getOrdersListingByPool
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getOrderById — GET /orders/get-order/{orderId} (auth required)">
+    ```typescript
+    getOrderById(params: { orderId: string }, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param     | Type     | Notes                                      |
+    | --------- | -------- | ------------------------------------------ |
+    | `orderId` | `string` | The order's Mongo `_id` (not `externalID`) |
+
+    Fetch a single order document. Message
+    `"Order fetched successfully"`, `data` = a single order document
+    field-for-field in the `getOrdersListingByPool` item shape.
+
+    Auth is required, but the endpoint is **not owner-scoped**: any valid
+    token can fetch any user's order by `_id`.
+  </Accordion>
+</AccordionGroup>

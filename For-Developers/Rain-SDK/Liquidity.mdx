@@ -1,54 +1,161 @@
 ---
-title: "Liquidity"
-description: "Supply funds to prediction markets and earn fees from trading volume."
+title: "Managing Liquidity"
+description: "Add and remove liquidity, read LP share balances"
 ---
 
-Every market on Rain needs liquidity to function. Because trades execute against an Automated Market Maker (AMM), the pool requires an initial supply of funds to price shares and settle outcomes.
+Liquidity in Rain markets is provided **per option**: you deposit base tokens into a
+single option's AMM and receive LP shares for that option, which you later burn to
+withdraw. This page covers adding liquidity, reading your LP share balance, and
+removing liquidity. Builders return unsigned transactions you execute yourself — see
+[Architecture](/For-Developers/Rain-SDK/Architecture).
 
-When you create a market, you have to provide at least \$10 in initial liquidity. Once a market is live, anyone can step in and add more funds to the pool. By building liquidity features into your application, you give your users a way to participate and earn a yield without having to pick a winning side.
+Amounts are in base-token wei, `option` is 1-based, `slippageTolerance` is a
+whole-percent bigint, and `deadline` is an absolute unix timestamp — see
+[Conventions](/For-Developers/Rain-SDK/Conventions).
 
-## How LPs Earn Fees
+## Add liquidity
 
-Liquidity providers take on the other side of the trades. They fund the entire market rather than betting on "Yes" or "No". In return for taking on this risk, they earn a cut of the trading activity.
+```typescript title="signature.ts"
+buildAddLiquidityTx(params: AddLiquidityTxParams & {
+  walletAddress: `0x${string}`;
+}): Promise<RawTransaction[]>
+```
 
-The protocol charges a 5% fee on transactions. From that total volume, 1.2% is automatically distributed back to the liquidity providers of that specific market.
+`buildAddLiquidityTx` deposits base tokens into one option's AMM. On-chain it encodes
+the market contract's `enterLiquidity` function (there is no `addLiquidity` function),
+and the corresponding real-time event is `liquidity` (`onLiquidity`), whose payload
+field is `enterLiquidity`. It is async because it does real work before returning:
 
-For applications built on the RNG Layer, like Risk Markets, liquidity providers act as the "house". They still earn the 1.2% volume fee. Additionally, if players fail to exit their positions before a scenario terminates, their stakes remain in the pool, which increases the value of the LP shares.
+1. It reads the market's base token and checks the current allowance for
+   `walletAddress` — if the allowance is too low, it prepends an exact-amount
+   ERC-20 approval transaction.
+2. It calculates slippage protection from the on-chain AMM reserves
+   (`ammYesReserve` / `ammNoReserve`, proportionally) — but **only when you pass
+   neither** `minYesToDeposit` nor `minNoToDeposit`.
 
-## Adding Liquidity
+```typescript title="add-liquidity.ts"
+import { Rain } from 'rain-sdk-v2';
+import { parseUnits } from 'viem';
 
-To let users fund a market, you build a transaction using the `buildAddLiquidityTx` method. The user specifies the market and the amount of stablecoins or \$RAIN they want to supply.
+const rain = new Rain({ environment: 'development' });
 
-```typescript
-import { Rain } from '@buidlrrr/rain-sdk';
+// `wallet` below is your own executor — a viem WalletClient, an ethers Signer,
+// or RainAA. `Rain` never signs. See Quickstart, "Execute the transactions".
 
-const rain = new Rain({ environment: 'production' });
-
-// Build the raw transaction to add liquidity
-const addLiquidityTx = rain.buildAddLiquidityTx({
-  marketContractAddress: '0x...',
-  liquidityAmountInWei: 100_000_000n // 100 USDT (Arbitrum USDT uses 6 decimals)
+const txs = await rain.buildAddLiquidityTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,                              // 1-based option index
+  totalAmountInWei: parseUnits('10', 6),   // 10 USDT (6 decimals)
+  walletAddress: '0xYourWallet',
+  slippageTolerance: 5n,                   // optional, default 5%
+  deadline: BigInt(Math.floor(Date.now() / 1000) + 600), // optional — ABSOLUTE unix timestamp; default: now + 600 s
 });
+
+// txs = [approveTx?, addLiquidityTx] — sign and send IN ORDER
+for (const tx of txs) {
+  await wallet.sendTransaction(tx);
+}
 ```
 
-Once this transaction settles, the user receives LP shares representing their portion of the pool.
+| Field                   | Type                | Required | Description                                                                                                                                                                  |
+| ----------------------- | ------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `marketContractAddress` | `` `0x${string}` `` | Yes      | Market contract address                                                                                                                                                      |
+| `option`                | `bigint`            | Yes      | 1-based option index                                                                                                                                                         |
+| `totalAmountInWei`      | `bigint`            | Yes      | Deposit amount in base-token wei                                                                                                                                             |
+| `walletAddress`         | `` `0x${string}` `` | Yes      | User wallet, used for the allowance check                                                                                                                                    |
+| `minYesToDeposit`       | `bigint`            | No       | Min Yes tokens to deposit. Auto-calculated from reserves **only when both min params are omitted**; if you pass only `minNoToDeposit`, this defaults to `0n` (no protection) |
+| `minNoToDeposit`        | `bigint`            | No       | Min No tokens to deposit. Auto-calculated from reserves **only when both min params are omitted**; if you pass only `minYesToDeposit`, this defaults to `0n` (no protection) |
+| `slippageTolerance`     | `bigint`            | No       | Whole-number percent (`5n` = 5%). Default 5%                                                                                                                                 |
+| `deadline`              | `bigint`            | No       | Absolute unix timestamp in seconds. Default: now + 600 s                                                                                                                     |
 
-## Withdrawing Liquidity
+<Warning>
+  **Pass both mins or neither.** Supplying only one disables auto-calculation for the
+  other — it silently falls back to `0n`, leaving that leg with no slippage
+  protection. If the AMM reserves are zero, both mins also silently become `0n`.
+</Warning>
 
-It is important to note that liquidity is locked until the market reaches its resolution. There is no method to remove liquidity while the market is active.
+The returned array may or may not start with an approval transaction, depending on
+your existing allowance — always iterate and send sequentially rather than assuming a
+fixed length. Approvals are always for the **exact amount**; infinite approvals were
+removed in v2.0.0.
 
-Liquidity providers recover their initial supplied share, plus any accumulated fees, by using the standard `buildClaimTx` method after the market officially resolves and settles.
+## Read your LP share balance
 
-## Reading LP Positions
-
-You can query the blockchain to show users exactly how their liquidity is performing. The `getLPPosition` method returns the user's current LP balance and value for a specific market.
-
-```typescript
-// Fetch a user's LP position for a specific market
-const lpPosition = await rain.getLPPosition(
-  '0xUserAddress...',
-  'market_id_string'
-);
+```typescript title="signature.ts"
+getUserOptionLPShares(params: {
+  marketContractAddress: `0x${string}`;
+  option: bigint;
+  userAddress: `0x${string}`;
+}): Promise<bigint>
 ```
 
-You can use this data to build a "My Liquidity" dashboard, showing users their standing and accumulated fees in real time.
+Returns the raw LP share balance a user holds for one option — this is the number you
+pass to `buildRemoveLiquidityTx` as `lpShares`. Example:
+
+```typescript title="get-lp-shares.ts"
+const lpShares = await rain.getUserOptionLPShares({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  userAddress: '0xYourWallet',
+});
+// => 0n  (this user holds no LP shares in this market)
+```
+
+LP shares are a raw on-chain `bigint` — there is no formatted/decimal variant. To
+withdraw a full position, pass the value back to `buildRemoveLiquidityTx` unchanged.
+
+## Remove liquidity
+
+```typescript title="signature.ts"
+buildRemoveLiquidityTx(params: RemoveLiquidityTxParams): Promise<RawTransaction>
+```
+
+`buildRemoveLiquidityTx` burns LP shares and withdraws the underlying tokens. No
+approval is needed (you are burning shares, not spending tokens), so it returns a
+**single** `RawTransaction` — but it is still `async`: before returning, it calls the
+market's on-chain `getRemovedLiquidity` to compute the expected Yes/No amounts out and
+applies your slippage tolerance to derive `minYesOut` / `minNoOut` — but only when you
+pass **neither** of them explicitly.
+
+```typescript title="remove-liquidity.ts"
+// 1. Read the LP position
+const lpShares = await rain.getUserOptionLPShares({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  userAddress: '0xYourWallet',
+});
+
+// 2. Build the withdrawal (full exit here)
+const tx = await rain.buildRemoveLiquidityTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  lpShares,
+  slippageTolerance: 5n, // optional, default 5%
+  deadline: BigInt(Math.floor(Date.now() / 1000) + 600), // optional — ABSOLUTE unix timestamp; default: now + 600 s
+});
+
+await wallet.sendTransaction(tx);
+```
+
+| Field                   | Type                | Required | Description                                                                                                                                                        |
+| ----------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `marketContractAddress` | `` `0x${string}` `` | Yes      | Market contract address                                                                                                                                            |
+| `option`                | `bigint`            | Yes      | 1-based option index                                                                                                                                               |
+| `lpShares`              | `bigint`            | Yes      | LP shares to burn (raw amount)                                                                                                                                     |
+| `minYesOut`             | `bigint`            | No       | Min Yes tokens to receive. Auto-calculated via `getRemovedLiquidity` **only when both min params are omitted**; if you pass only `minNoOut`, this defaults to `0n` |
+| `minNoOut`              | `bigint`            | No       | Min No tokens to receive. Auto-calculated **only when both min params are omitted**; if you pass only `minYesOut`, this defaults to `0n`                           |
+| `slippageTolerance`     | `bigint`            | No       | Whole-number percent (`5n` = 5%). Default 5%                                                                                                                       |
+| `deadline`              | `bigint`            | No       | Absolute unix timestamp in seconds. Default: now + 600 s                                                                                                           |
+
+As with adding liquidity: pass **both** min params or **neither**. Supplying only
+one leaves the other at `0n` — no slippage protection on that leg.
+
+To react to liquidity changes in real time, subscribe to `RainSocket.onLiquidity` and
+`RainSocket.onRemoveLiquidity` for the pool — see
+[Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).
+
+## Related pages
+
+* [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions) — entering and selling options against the pool you provide liquidity to
+* [Conventions](/For-Developers/Rain-SDK/Conventions) — option indexing, slippage, deadlines
+* [Market fees](/For-Developers/Rain-SDK/Creating-a-Market#market-fees) — liquidity-related fees at market creation

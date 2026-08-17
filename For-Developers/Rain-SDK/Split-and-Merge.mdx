@@ -1,0 +1,95 @@
+---
+title: "Split and Merge"
+description: "Split collateral into full share sets and merge them back"
+---
+
+Every option in a Rain market has a Yes side and a No side. **Split** converts base tokens into an equal number of Yes and No shares of one option — a complete set — and **merge** does the reverse, burning matched Yes+No pairs and returning base tokens. Splitting 5 USDT yields 5 Yes shares *and* 5 No shares.
+
+This gives you a second way in and out of a market besides trading:
+
+* **Entering both sides at once** — `buildSplitTx` is an alternative to `buildEnterOptionTx` for entering a market. You receive both sides without moving the AMM price or crossing the book, and can then sell or place orders for the side you don't want via [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions) or the [Order book](/For-Developers/Rain-SDK/Order-Book).
+* **Exiting a matched pair** — if you hold equal Yes and No shares of an option, merging converts them straight back to base tokens instead of selling each side separately.
+
+Neither operation charges a fee, and neither moves the market: on-chain, `split` pulls
+exactly `amount` base tokens and credits exactly `amount` shares on each side, and
+`merge` burns the pairs and returns exactly `amount` base tokens — a precise 1:1
+conversion both ways that never touches the AMM reserves or the order book (verified
+against the deployed `SplitMergeFacet` contract). Two constraints to know:
+
+* Shares locked in escrow by resting sell orders don't count toward a merge — cancel
+  the orders first (see [Claiming](/For-Developers/Rain-SDK/Claiming#getusersharesinescrow) for the
+  escrow read).
+* Both operations revert once the option is finalized (the claim phase) — splitting
+  and merging are trading-phase tools.
+
+## buildSplitTx
+
+```typescript title="signature.ts"
+buildSplitTx(
+  params: SplitTxParams & { walletAddress: `0x${string}` }
+): Promise<RawTransaction[]>
+```
+
+**Async**: splitting spends base tokens, so the builder checks `walletAddress`'s allowance and prepends an approval transaction when needed.
+
+```typescript title="split.ts"
+const txs = await rain.buildSplitTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,                 // 1-based option index
+  amount: 5_000_000n,         // 5 USDT (6 decimals) -> 5 Yes + 5 No shares
+  walletAddress: '0xYourWallet',
+});
+
+// txs = [approveTx?, splitTx] — send in order
+```
+
+| Field                   | Type                | Required | Description                                 |
+| ----------------------- | ------------------- | -------- | ------------------------------------------- |
+| `marketContractAddress` | `` `0x${string}` `` | Yes      | Market contract address.                    |
+| `option`                | `bigint`            | Yes      | Option index, 1-based.                      |
+| `amount`                | `bigint`            | Yes      | Base tokens to split, in token wei.         |
+| `walletAddress`         | `` `0x${string}` `` | Yes      | Your address, used for the allowance check. |
+
+## buildMergeTx
+
+```typescript title="signature.ts"
+buildMergeTx(params: MergeTxParams): RawTransaction
+```
+
+`buildMergeTx` is **synchronous** — it returns a single `RawTransaction`, no `await`. No approval is needed: the contract burns your Yes+No share pairs and returns base tokens.
+
+```typescript title="merge.ts"
+// Check how many shares you hold on each side first
+const yesShares = await rain.getUserOptionShares({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSide: 1,               // Yes
+  userAddress: '0xYourWallet',
+});
+const noShares = await rain.getUserOptionShares({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSide: 2,               // No
+  userAddress: '0xYourWallet',
+});
+
+const mergeable = yesShares < noShares ? yesShares : noShares;
+
+const tx = rain.buildMergeTx({   // no await — synchronous
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  amount: mergeable,             // raw shares amount
+});
+```
+
+| Field                   | Type                | Required | Description                                                                                      |
+| ----------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------------ |
+| `marketContractAddress` | `` `0x${string}` `` | Yes      | Market contract address.                                                                         |
+| `option`                | `bigint`            | Yes      | Option index, 1-based.                                                                           |
+| `amount`                | `bigint`            | Yes      | Number of Yes+No pairs to merge, in raw share units (query balances with `getUserOptionShares`). |
+
+## Related
+
+* [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions) — sell the unwanted side of a split, or buy the missing side before a merge.
+* [Order book](/For-Developers/Rain-SDK/Order-Book) — place limit orders for either side on order-book markets.
+* [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data) — `split/{poolId}` and `merge/{poolId}` socket channels fire on every split and merge.

@@ -1,72 +1,240 @@
 ---
-title: "Account Abstraction"
-description: "Remove gas fees from your trading experience using stateful execution."
+title: "Account Abstraction (RainAA)"
+description: "RainAA: connect, session keys, gasless transactions"
 ---
 
-The SDK splits its functionality into two classes. While the Rain class is stateless and handles your queries and transaction building, it does not send transactions.
+`RainAA` is the SDK's stateful smart-account (Account Abstraction) client. It wraps
+an Alchemy smart account behind your MetaMask EOA, sponsors gas through an Alchemy
+paymaster policy, and — its key feature — uses **session keys** so the user signs
+one MetaMask prompt per session instead of one per transaction. Transactions built
+by the stateless `Rain` class (any `RawTransaction`) are sent through
+`rainAA.sendTransaction()`.
 
-To execute trades without requiring users to hold native ETH for gas, you use the RainAA class. This stateful class manages Alchemy smart accounts with gas sponsorship. It signs and sends the transactions you build via account abstraction.
+<Warning>
+  `RainAA` is **browser-only**. It persists session keys in **IndexedDB** and grants
+  them via the MetaMask `wallet_createSession` flow — neither exists in Node. Use it
+  in frontend code only; keep the stateless `Rain` class for servers and scripts.
+</Warning>
 
-## Setting Up the Execution Engine
+`grantSession`, `forgetSession`, `sessionKeyAddress`, `sessionExpirySec` and
+`hasActiveSession` are the session-key API — this page is their reference.
 
-To get started, you initialize the RainAA class with your standard viem wallet client and your Alchemy credentials.
+## Install
+
+`RainAA` needs the Alchemy account-kit packages (the core `Rain` class does not):
+
+```bash
+npm install rain-sdk-v2 viem @account-kit/infra @account-kit/wallet-client @aa-sdk/core
+```
+
+<Warning>
+  Install `@aa-sdk/core` explicitly, as above. `RainAA.connect()` imports it at
+  runtime, but the SDK does not declare it as a peer dependency — with npm it
+  usually arrives transitively via `@account-kit/infra` and things happen to work,
+  but under pnpm or any strict `node_modules` layout the transitive copy is not
+  reachable and `connect()` fails with `module-not-found`.
+</Warning>
+
+The package's `peerDependencies` also list `@alchemy/aa-alchemy` and
+`@alchemy/aa-core`, but the compiled code never imports either — you can skip
+them. What `RainAA` actually imports at runtime is `@aa-sdk/core`,
+`@account-kit/infra`, and `@account-kit/wallet-client`.
+
+## Constructor
 
 ```typescript
-import { RainAA } from '@buidlrrr/rain-sdk';
+new RainAA(config: RainConfig)
+```
+
+`RainConfig` (from `dist/types.d.ts`):
+
+| Field               | Type           | Required         | Description                                                                |
+| ------------------- | -------------- | ---------------- | -------------------------------------------------------------------------- |
+| `walletClient`      | `WalletClient` | yes              | viem wallet client backed by the user's EOA (e.g. MetaMask)                |
+| `alchemyApiKey`     | `string`       | yes (at runtime) | Alchemy API key                                                            |
+| `paymasterPolicyId` | `string`       | yes (at runtime) | Alchemy Gas Manager policy ID — user operations are gas-sponsored under it |
+| `chain`             | `Chain`        | yes              | viem chain (e.g. `arbitrum`)                                               |
+| `rpcUrl`            | `string`       | no               | Custom RPC URL                                                             |
+
+```typescript title="create-rain-aa.ts"
+import { RainAA } from 'rain-sdk-v2';
+import { createWalletClient, custom } from 'viem';
 import { arbitrum } from 'viem/chains';
 
-const rainAA = new RainAA({
-  walletClient: yourWalletClient, // viem WalletClient
-  alchemyApiKey: 'your-alchemy-key',
-  paymasterPolicyId: 'your-policy-id',
+const walletClient = createWalletClient({
   chain: arbitrum,
-  rpcUrl: 'https://...', // Optional
+  transport: custom(window.ethereum),
+});
+
+const rainAA = new RainAA({
+  walletClient,
+  alchemyApiKey: 'ALCHEMY_API_KEY',
+  paymasterPolicyId: 'PAYMASTER_POLICY_ID',
+  chain: arbitrum,
 });
 ```
 
-Once initialized, you connect the client. This derives a smart account from the user's Externally Owned Account (EOA).
+<Warning>
+  `alchemyApiKey` and `paymasterPolicyId` are typed as **optional** in
+  `RainConfig`, but the constructor **throws** (`alchemyApiKey is required` /
+  `paymasterPolicyId is required`) if either is missing. Treat both as required; the optional markers in the `.d.ts` are a type-level
+  bug.
+</Warning>
+
+## Session lifecycle
+
+<Steps>
+  <Step title="connect() — initialize, maybe silently">
+    ```typescript
+    connect(): Promise<`0x${string}`>
+    ```
+
+    Initializes the smart account and returns its address. `connect()` **never
+    triggers a MetaMask popup**. If a still-valid session for this account is
+    persisted in IndexedDB, it is rehydrated silently and `hasActiveSession` becomes
+    `true` — you can send transactions immediately. Otherwise you must call
+    `grantSession()` before sending.
+
+    ```typescript title="connect.ts"
+    const smartAccountAddress = await rainAA.connect();
+
+    if (!rainAA.hasActiveSession) {
+      await rainAA.grantSession(); // this one prompts MetaMask
+    }
+    ```
+  </Step>
+
+  <Step title="grantSession() — one MetaMask prompt">
+    ```typescript
+    grantSession(): Promise<{
+      privateKey: `0x${string}`;
+      sessionKeyAddress: `0x${string}`;
+      context: `0x${string}`;
+      expirySec: number;
+    }>
+    ```
+
+    Triggers MetaMask `wallet_createSession`, asking the user to grant a freshly
+    generated session key permission to act on behalf of the smart account for the
+    session duration — **24 hours** (`SESSION_DURATION_SEC = 60 * 60 * 24`,
+    hardcoded in the SDK; not configurable). The SDK persists
+    `{ privateKey, context, expirySec }` in IndexedDB, so subsequent `connect()`
+    calls within the expiry skip the popup entirely.
+
+    Safe to call when a session is already active — in that case it returns the
+    existing session **without prompting**.
+
+    | Return field        | Meaning                                                       |
+    | ------------------- | ------------------------------------------------------------- |
+    | `privateKey`        | The session key's private key (also persisted in IndexedDB)   |
+    | `sessionKeyAddress` | Public address of the session key                             |
+    | `context`           | Opaque session context handed back to the wallet on each send |
+    | `expirySec`         | Unix seconds when the granted permission expires              |
+  </Step>
+
+  <Step title="sendTransaction() — no popups per call">
+    ```typescript
+    sendTransaction(rawTx: RawTransaction): Promise<`0x${string}`>
+    ```
+
+    Sends a `RawTransaction` (`{ to, data, value? }` — exactly what the `Rain`
+    builders produce) from the smart account, signed locally by the session key.
+    No MetaMask popup per call. Returns the on-chain transaction hash.
+
+    ```typescript title="trade-gasless.ts"
+    import { Rain, OptionSide } from 'rain-sdk-v2';
+    import { parseUnits } from 'viem';
+
+    const rain = new Rain({ environment: 'development' });
+
+    // Builders that involve token spending return RawTransaction[]
+    // where index 0 may be an approval tx — send them in order.
+    const txs = await rain.buildEnterOptionTx({
+      marketContractAddress,
+      selectedOption: 1n,                   // options are 1-based
+      optionSide: OptionSide.Yes,
+      buyAmountInWei: parseUnits('10', 6),  // USDT has 6 decimals
+      slippageTolerance: 5n,                // whole-number percent
+      deadline: BigInt(Math.floor(Date.now() / 1000) + 600), // ABSOLUTE unix seconds — never pass a duration
+      walletAddress: rainAA.address,
+    });
+
+    for (const tx of txs) {
+      const hash = await rainAA.sendTransaction(tx);
+      console.log('mined:', hash);
+    }
+    ```
+  </Step>
+</Steps>
+
+Session keys are why `buildApprovalTx` requires an explicit exact amount since
+v2.0.0: bounded approvals act as spending caps on what a granted session key can
+move. See [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions) for the approval-ordering pattern.
+
+## Ending a session: `disconnect()` vs `forgetSession()`
 
 ```typescript
-// Connect, derives smart account from EOA
-const smartAccountAddress = await rainAA.connect();
-console.log('Smart account:', smartAccountAddress);
+disconnect(): void
+forgetSession(): Promise<void>
 ```
 
-## Executing Transactions
+These do different things — pick deliberately:
 
-Once the smart account is connected, you can execute gasless trades. This relies on a simple hand-off: you use the Rain client to generate the transaction instructions, and then pass those instructions to the RainAA client to actually broadcast them to the blockchain.
+|                      | `disconnect()`                                                                    | `forgetSession()`                                                 |
+| -------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| In-memory state      | Cleared                                                                           | Cleared (calls `disconnect()` internally)                         |
+| Session in IndexedDB | **Preserved** — a later `connect()` within the expiry rehydrates it with no popup | **Wiped** — the next session needs a fresh `grantSession()` popup |
+| Use for              | Ordinary page/app teardown                                                        | Explicit "log out" / "revoke this device" actions                 |
 
-```typescript
-// Send transactions built by Rain
-const rain = new Rain({ environment: 'production' });
-const rawTx = rain.buildBuyOptionRawTx({ ... });
-const txHash = await rainAA.sendTransaction(rawTx);
+## Getters
+
+| Getter              | Type                        | Description                                                                                         |
+| ------------------- | --------------------------- | --------------------------------------------------------------------------------------------------- |
+| `address`           | `` `0x${string}` ``         | Smart account address (available after `connect()`)                                                 |
+| `client`            | `any`                       | Underlying Alchemy smart wallet client instance                                                     |
+| `sessionKeyAddress` | `` `0x${string}` \| null `` | Public address of the active session key (signs userOps locally — no popup); `null` when no session |
+| `sessionExpirySec`  | `number \| null`            | Unix seconds when the current session permission expires                                            |
+| `hasActiveSession`  | `boolean`                   | Whether a fresh `connect()` would reuse the existing session (no MetaMask popup)                    |
+
+```typescript title="session-status.ts"
+if (rainAA.hasActiveSession) {
+  const secondsLeft = rainAA.sessionExpirySec! - Math.floor(Date.now() / 1000);
+  console.log(`session key ${rainAA.sessionKeyAddress} expires in ${secondsLeft}s`);
+}
 ```
 
-## Flow: Rain \+ RainAA Together
+## Gas sponsorship
 
-To execute a transaction, the workflow requires using both classes together. You use the stateless Rain class to define what to do, and the stateful RainAA class to handle how it is executed.
+When you pass a `paymasterPolicyId`, user operations sent via `sendTransaction()`
+are routed through Alchemy's paymaster under that Gas Manager policy — the user
+pays no ETH for gas. Create and fund the policy in your Alchemy dashboard; its
+rules (spend limits, allowed contracts) are configured there, not in the SDK.
 
-```typescript
-// 1. Rain builds the transaction (WHAT)
-const rawTx = rain.buildBuyOptionRawTx({
-  marketContractAddress: '0x...',
-  selectedOption: 1n,
-  buyAmountInWei: 10_000_000n,
+## Putting it together with login
+
+The smart account address from `connect()` is exactly what
+[`rain.login()`](/For-Developers/Rain-SDK/Authentication) expects as `smartWalletAddress`:
+
+```typescript title="full-flow.ts"
+import { Rain, RainAA, signLoginMessage } from 'rain-sdk-v2';
+
+const rain = new Rain({ environment: 'development' });
+
+const smartWalletAddress = await rainAA.connect();
+if (!rainAA.hasActiveSession) await rainAA.grantSession();
+
+const [walletAddress] = await walletClient.getAddresses();
+const signature = await signLoginMessage(walletClient, walletAddress);
+
+const { accessToken, userId } = await rain.login({
+  signature,
+  walletAddress,
+  smartWalletAddress,
 });
-
-// 2. RainAA sends it via smart account (HOW)
-const txHash = await rainAA.sendTransaction(rawTx);
 ```
 
-## Session Management
+## Next steps
 
-The RainAA class also provides simple accessors to retrieve the connected smart account address and the underlying AA client. When the session is over, you can disconnect the user.
-
-```typescript
-rainAA.address; // Smart account address (throws if not connected)
-rainAA.client; // Underlying AA client (throws if not connected)
-
-// Disconnect
-rainAA.disconnect();
-```
+* [Authentication](/For-Developers/Rain-SDK/Authentication) — turn the smart account into an API session
+* [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions) — build the transactions you'll send
+* [Architecture](/For-Developers/Rain-SDK/Architecture) — how `Rain`, `RainAA`, and `RainSocket` fit together

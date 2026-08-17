@@ -1,0 +1,123 @@
+---
+title: "Pools and Sub-pools"
+description: "The pool / sub-pool market model, options, sides, and statuses"
+---
+
+A Rain market is called a **pool** — one deployed contract plus its REST-side metadata. A pool contains one or more **sub-pools**; each sub-pool is one option (outcome) of the market, and its `question` field holds that option's label. Every option trades as a Yes/No share pair — the two **sides**, listed in the sub-pool's `options[]` array.
+
+```text
+Pool ("Who will win FIFA World Cup 2026 Group J?")
+└── subPools[]                       ← one per market option; subPoolIndex is 1-BASED
+    ├── subPool #1  "Argentina"      ← question = the option's label
+    │   └── options[]                ← the two SIDES of this option
+    │       ├── { optionName: "Yes", choiceIndex: 1, percentage: … }   ← price in %
+    │       └── { optionName: "No",  choiceIndex: 2, percentage: … }
+    ├── subPool #2  "Austria" …
+    └── subPool #3  "Algeria" …
+```
+
+A simple yes/no market has exactly **one** sub-pool whose label repeats the pool question, and you trade its Yes or No side.
+
+| Layer                 | What it is                                                                                                                          | The index you pass on-chain                          |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| **Pool**              | The market: question, image, tags, creator, trading token, `tradingModel` (`AMM` / `OrderBook`), start/end dates, `contractAddress` | — (identified by address)                            |
+| **Sub-pool = option** | A resolvable unit with its own volume, liquidity, winner, and dispute state                                                         | 1-based `subPoolIndex` → `selectedOption` / `option` |
+| **Side**              | An entry in the sub-pool's `options[]`; its `percentage` is the current price in percent                                            | `choiceIndex` → `optionSide` (1 = Yes, 2 = No)       |
+
+## A real pool
+
+A trimmed real response from `getPoolById` on the development environment (some fields omitted for brevity):
+
+```json title="rain.getPoolById({ id: '6a60c9487ccdd76caf4c8bdb' }) — trimmed"
+{
+  "statusCode": 200,
+  "message": "Pool retrive successfully",
+  "data": {
+    "_id": "6a60c9487ccdd76caf4c8bdb",
+    "contractAddress": "0x209a30b9c52d1583b0fbf6493894eb07569bca84",
+    "question": "Will it rain in Israel on July 21, 2026?",
+    "tags": ["science", "weather", "israel", "precipitation"],
+    "isPrivate": false,
+    "isAiResolver": true,
+    "tradingModel": "OrderBook",
+    "startDate": "2026-07-22T13:46:26.000Z",
+    "endDate": "2026-07-22T13:48:28.888Z",
+    "poolOwnerWalletAddress": "0x9318…5550",
+    "token": {
+      "tokenAddress": "0xca4f77a38d8552dd1d5e44e890173921b67725f4",
+      "tokenDecimals": 6,
+      "tokenSymbol": "USDTm"
+    },
+    "subPools": [
+      {
+        "_id": "6a60c9487ccdd76caf4c8bdd",
+        "subPoolIndex": 1,
+        "question": "Will it rain in Israel on July 21, 2026?",
+        "options": [
+          { "optionName": "Yes", "choiceIndex": 1, "_id": "6a60c9487ccdd76caf4c8bde" },
+          { "optionName": "No",  "choiceIndex": 2, "_id": "6a60c9487ccdd76caf4c8bdf" }
+        ],
+        "poolFinalized": true,
+        "isDisputed": true,
+        "isAppealed": false,
+        "winnerOption": {
+          "choiceIndex": 2,
+          "optionId": "6a60c9487ccdd76caf4c8bdf",
+          "decidedBy": "lex"
+        },
+        "volume": 109523808,
+        "liquidity": 100000000,
+        "sidePrices": {
+          "yes": { "price": 0, "percentage": 0 },
+          "no":  { "price": 1, "percentage": 100 }
+        },
+        "status": "Closed"
+      }
+    ],
+    "totalVolume": 109523808,
+    "totalLiquidity": 100000000,
+    "status": "Closed"
+  }
+}
+```
+
+Note how the model shows up in practice:
+
+* `subPools[0].subPoolIndex` is `1` — this binary market has a single option, so `selectedOption: 1n` on-chain.
+* The two sides carry `choiceIndex` `1` (Yes) and `2` (No); `winnerOption.choiceIndex: 2` — the **No side** won.
+* `volume` and `liquidity` are in the pool token's **base units** (`USDTm` has 6 decimals, so `100000000` = 100 USDT).
+* `sidePrices` gives the current Yes/No price (0–1) and percentage per side.
+
+List endpoints return a similar but not identical document: `getPublicPools` includes per-**side** live prices (`price`, `percentage`, `change24h`, …) inside each sub-pool's `options[]`, a `topOption` (the currently leading side) per sub-pool, plus list-only aggregates (`totalVolumeUSD`, `participantCount`) — but **no `tradingModel`** and **no `sidePrices`** (fetch the pool by id/address for those).
+
+## Pool statuses
+
+Both pools and sub-pools carry a `status` (the REST `PoolStatus` type). The full set, roughly in lifecycle order:
+
+| Status                 | Meaning                                              |
+| ---------------------- | ---------------------------------------------------- |
+| `New`                  | Created, not yet open for trading                    |
+| `Live`                 | Open for trading                                     |
+| `Closing_Soon`         | Approaching its end date                             |
+| `Pending_Finalization` | Trading ended; awaiting the close/finalize step      |
+| `Waiting_for_Result`   | Awaiting a proposed winner                           |
+| `Dispute_Window_Open`  | A winner was proposed; the dispute window is running |
+| `Under_Dispute`        | A dispute was opened and is being resolved           |
+| `Appeal_Window_Open`   | Dispute resolved; the appeal window is running       |
+| `Under_Appeal`         | An appeal was opened and is being resolved           |
+| `Closed`               | Final — winners can [claim](/For-Developers/Rain-SDK/Claiming)    |
+
+You can filter listings by status, e.g. `rain.getPublicPools({ status: 'Live' })`. The dispute/appeal stages are covered in [Disputes and appeals](/For-Developers/Rain-SDK/Disputes-Appeals); window durations differ per [environment](/For-Developers/Rain-SDK/Environments-and-Configuration).
+
+## Ids vs contract addresses
+
+Every pool has **two identities** — don't mix them up:
+
+| Identifier                                | Example                                      | Used by                                                                                             |
+| ----------------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| REST id (`_id`) — a 24-hex Mongo ObjectId | `6a60c9487ccdd76caf4c8bdb`                   | REST wrappers (`getPoolById`, `getPnlByPoolId`, …) and `RainSocket` channels (`${event}/${poolId}`) |
+| Contract address                          | `0x209a30b9c52d1583b0fbf6493894eb07569bca84` | Transaction builders and on-chain reads (`marketContractAddress` params)                            |
+
+Sub-pools and their sides also have REST `_id`s, but on-chain you address an option by its 1-based `subPoolIndex` (as `selectedOption` / `option`) and a side by its `choiceIndex` (as `optionSide`: 1 = Yes, 2 = No).
+
+To bridge between the two identities, use `getPoolById({ id })` (REST id → full pool, including `contractAddress`) or `getPoolByContractAddress({ contractAddress })` (address → the same pool document).

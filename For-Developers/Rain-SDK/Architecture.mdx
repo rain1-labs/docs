@@ -1,0 +1,114 @@
+---
+title: "SDK Architecture"
+description: "Stateless Rain, stateful RainAA, RainSocket, and the RawTransaction flow"
+---
+
+The SDK draws a hard line between **preparing** actions and **executing** them. One class knows the Rain protocol; a separate, optional class knows about keys and signing. This page explains that split and the `RawTransaction` pipeline that connects them.
+
+## Stateless vs stateful
+
+### `Rain` — stateless core
+
+`new Rain(config?)` takes only environment-level configuration (`environment`, optional `rpcUrl` and `apiUrl` overrides). It holds **no keys, no sessions, no user state**, and it never signs or broadcasts anything. It does three things:
+
+* **Transaction builders** (`build*Tx`) — encode calldata for the Rain contracts and return unsigned `RawTransaction` objects.
+* **On-chain reads** (`getUserOptionShares`, `getEntryShares`, `getBuyOrdersAtPrice`, `getClaimableAmount`, …) — direct contract calls through **viem** (ethers v6 is also bundled, but only used internally for helpers like allowance checks), using your `rpcUrl` (or a random public Arbitrum RPC if you didn't set one).
+* **REST wrappers** (80+ methods) — typed calls against the environment's Rain API, all returning the `ApiResponse` envelope. Authenticated ones take an `accessToken` (from [`login`](/For-Developers/Rain-SDK/Authentication)) as the **last argument**.
+
+Because it's stateless, `Rain` is **server-safe**: instantiate it in Node backends, cron jobs, edge functions, or the browser. Multiple instances (even against different environments) coexist without interference.
+
+### `RainAA` — stateful smart account (browser only)
+
+`new RainAA(config)` wraps an Alchemy ERC-4337 smart account. It is stateful by design: after `connect()` and a one-time `grantSession()` wallet popup, it holds a **session key persisted in IndexedDB** that signs transactions locally — `sendTransaction(rawTx)` needs no wallet popup per call. `connect()` silently rehydrates a still-valid persisted session, so returning users skip the popup entirely. It's browser-only because it depends on the user's injected wallet (e.g. MetaMask) and on IndexedDB for session persistence — neither exists on a server. Details in [Smart accounts](/For-Developers/Rain-SDK/Account-Abstraction).
+
+### `RainSocket` — real-time client
+
+`new RainSocket(url)` is a Socket.IO client for live market events (trades, price syncs, order fills, resolutions, disputes, notifications). Point it at the environment's API host, e.g. `https://dev2-api.rain.one`. Every `on*` helper returns an unsubscribe function. See [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).
+
+## The RawTransaction flow
+
+Every state-changing action follows the same pipeline:
+
+```text
+  your params                    unsigned                    signed & sent
+┌──────────────┐   Rain    ┌──────────────────┐  executor  ┌──────────────┐
+│ market addr, │ ────────▶ │ RawTransaction[] │ ─────────▶ │ Arbitrum One │
+│ option, side,│ build*Tx  │ [approvalTx?,    │  RainAA /  │   tx hash    │
+│ amount, ...  │           │  mainTx]         │  viem /    │              │
+└──────────────┘           └──────────────────┘  ethers    └──────────────┘
+```
+
+A `RawTransaction` is minimal and executor-agnostic:
+
+```typescript title="RawTransaction (tx/types.d.ts)"
+interface RawTransaction {
+  to: `0x${string}`;
+  data: `0x${string}`;
+  value?: bigint;
+}
+```
+
+The builders fall into three groups — the return type tells you which:
+
+| Group                                | `await`?         | Returns                                                             | Builders                                                                                                                                                                         |
+| ------------------------------------ | ---------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| May prepend an ERC-20 approval       | Yes              | `RawTransaction[]` — index 0 may be the approval; **send in order** | `buildCreateMarketTx`, `buildEnterOptionTx`, `buildAddLiquidityTx`, `buildPlaceBuyOrderTx`, `buildSplitTx`, `buildOpenDisputeTx`, `buildClosePoolAITx`, `buildClosePoolManualTx` |
+| Pure local encoding                  | No — synchronous | `RawTransaction`                                                    | `buildSellOptionTx`, `buildMergeTx`, `buildPlaceSellOrderTx`, `buildCancelBuyOrdersTx`, `buildCancelSellOrdersTx`, `buildChooseWinnerTx`, `buildClaimTx`, `buildApprovalTx`      |
+| Reads chain state, never an approval | Yes              | `Promise<RawTransaction>`                                           | `buildRemoveLiquidityTx`, `buildCalculateWinnerTx`, `buildExtendTimeTx`                                                                                                          |
+
+<Note>
+  Approvals are always for the **exact amount** needed — the SDK never issues infinite
+  approvals (see [Token approvals](/For-Developers/Rain-SDK/Token-Approvals)). `buildCreateMarketTx`
+  additionally uploads market metadata to `POST {apiUrl}/ipfs/upload` before encoding,
+  so it needs network access even before you send anything on-chain.
+</Note>
+
+## Execution options
+
+Any of these can execute a `RawTransaction`; pick per surface:
+
+<CodeGroup>
+  ```typescript title="RainAA (browser, popup-free)"
+  const hash = await rainAA.sendTransaction(tx);
+  ```
+
+  ```typescript title="viem wallet client"
+  const hash = await walletClient.sendTransaction({
+    to: tx.to,
+    data: tx.data,
+    value: tx.value ?? 0n,
+  });
+  ```
+
+  ```typescript title="ethers v6 signer"
+  const sent = await signer.sendTransaction({
+    to: tx.to,
+    data: tx.data,
+    value: tx.value ?? 0n,
+  });
+  await sent.wait();
+  ```
+</CodeGroup>
+
+| Executor                    | Best for                     | Popups                                              | Gas                                          |
+| --------------------------- | ---------------------------- | --------------------------------------------------- | -------------------------------------------- |
+| `RainAA`                    | Browser dapps with smooth UX | One popup per session (`grantSession`), none per tx | Optionally sponsored via `paymasterPolicyId` |
+| viem / ethers + user wallet | Simple browser integrations  | One per transaction                                 | User pays                                    |
+| viem / ethers + server key  | Bots, backends, automation   | None                                                | Your key pays                                |
+
+## What's server-safe
+
+|                                         | Server (Node)                              | Browser |
+| --------------------------------------- | ------------------------------------------ | ------- |
+| `Rain` (builders, on-chain reads, REST) | Yes                                        | Yes     |
+| `RainSocket`                            | Yes (standard Socket.IO client)            | Yes     |
+| `RainAA`                                | **No** — needs injected wallet + IndexedDB | Yes     |
+
+A common production shape: a backend uses `Rain` for data and transaction building, the browser executes with `RainAA`, and both subscribe to `RainSocket` for live state.
+
+## Conventions
+
+Every builder and read on these pages assumes a handful of SDK-wide conventions —
+`bigint` quantities, 1-based options and sides, 1e18-scaled prices, whole-percent
+slippage, absolute-timestamp deadlines, and the `ApiResponse` envelope. They have
+their own page: [Conventions](/For-Developers/Rain-SDK/Conventions).

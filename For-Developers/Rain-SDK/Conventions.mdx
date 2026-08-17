@@ -1,0 +1,109 @@
+---
+title: "Conventions"
+description: "bigints, 1-based options, 1e18 prices, slippage, deadlines, and the ApiResponse envelope"
+---
+
+A handful of conventions apply across the whole SDK. Learn them once — every other
+page assumes them.
+
+## bigint everywhere
+
+All on-chain quantities — token amounts, share counts, prices, options, slippage, deadlines — are JavaScript `bigint`s (`5n`, `1000000n`), matching Solidity's `uint256`. Never pass a `number` where a signature says `bigint`, and remember `JSON.stringify` throws on bigints — convert (e.g. `.toString()`) before serializing.
+
+Token *amounts* are in the token's base units: dev USDT (`USDTm`) has **6 decimals**, so `5_000_000n` = 5 USDT; RAIN has **18 decimals**. Check `getTokenConfig(tokenAddress).decimals` rather than assuming — see [Environments](/For-Developers/Rain-SDK/Environments-and-Configuration).
+
+## Options are 1-based
+
+Wherever a builder or read takes an `option` / `selectedOption` bigint, **`1n` means the first option** — there is no option `0n`. The on-chain option index corresponds to the REST **`subPoolIndex`** (each sub-pool is one market option). The `choiceIndex` values inside a sub-pool's `options[]` are that option's Yes/No **sides** (`1` = Yes, `2` = No) and map to `optionSide`, not to `selectedOption` — see [Pools and sub-pools](/For-Developers/Rain-SDK/Pools-and-Subpools).
+
+```typescript title="option-indexing.ts"
+// First option, not second:
+await rain.buildEnterOptionTx({ selectedOption: 1n, /* ... */ walletAddress });
+```
+
+## Sides: `OptionSide`
+
+Every option is a Yes/No share pair. The side is an enum — and note its values are also 1-based:
+
+```typescript title="OptionSide (tx/types.d.ts)"
+enum OptionSide {
+  Yes = 1,
+  No = 2,
+}
+```
+
+Params typed `optionSide: number` (e.g. `getUserOptionShares`) take the same values — pass `OptionSide.Yes`/`OptionSide.No` rather than raw numbers.
+
+## Trading models: `TradingModel`
+
+A pool trades either against an AMM or an order book:
+
+```typescript title="TradingModel (tx/types.d.ts)"
+enum TradingModel {
+  AMM = 0,
+  OrderBook = 1,
+}
+```
+
+REST responses expose it as the string `"AMM"` / `"OrderBook"` on the pool document.
+
+Order-book on-chain reads work on both models (on AMM markets they return zeros/empty) — except two broken user-order getters; see [Order book](/For-Developers/Rain-SDK/Order-Book).
+
+## Prices are 1e18-scaled
+
+On-chain prices are probabilities scaled by 1e18: `500000000000000000n` (5e17) = 0.50 = 50%. `1e18` = 100%. This applies to order-book prices (`price` in `buildPlaceBuyOrderTx` / `buildPlaceSellOrderTx`, `getFirstBuyOrderPrice`, …) and to `initialYesPrices` when creating a market — regardless of the pool token's decimals.
+
+```typescript title="prices.ts"
+const HALF = 10n ** 17n * 5n; // 5e17 = 50%
+const price = await rain.getFirstSellOrderPrice({
+  marketContractAddress, option: 1n, optionSide: OptionSide.Yes,
+});
+console.log(Number(price) / 1e18); // e.g. 0.62
+```
+
+REST endpoints, by contrast, return human-readable prices in the 0–1 range (e.g. `sidePrices.yes.price: 0.62`).
+
+## Slippage is a whole-number percent
+
+`slippageTolerance` params are a **whole-number percent as a bigint**: `5n` means 5%, not 0.05% and not a basis-point value.
+
+## Deadlines are Unix timestamps
+
+`deadline` params are **absolute Unix timestamps in seconds** as bigints (e.g. `BigInt(Math.floor(Date.now() / 1000) + 600)` = valid for 10 minutes). If you omit the param, the SDK defaults to now + 600 s — the easiest correct choice.
+
+<Warning>
+  Never pass a small duration like `600n` — that encodes a timestamp in 1970, and the built transaction will always revert with `DeadlineExpired()`. The build itself succeeds, so the mistake only surfaces when you send (or simulate) the transaction.
+</Warning>
+
+```typescript title="slippage-deadline.ts"
+await rain.buildEnterOptionTx({
+  marketContractAddress,
+  selectedOption: 1n,
+  optionSide: OptionSide.Yes,
+  buyAmountInWei: 5_000_000n,
+  slippageTolerance: 5n, // 5%
+  deadline: BigInt(Math.floor(Date.now() / 1000) + 600), // unix timestamp (s) — or omit for the default now + 10 min
+  walletAddress,
+});
+```
+
+## The `ApiResponse` envelope
+
+Every REST wrapper resolves to the same envelope on success:
+
+```typescript title="ApiResponse (api/types.d.ts)"
+interface ApiResponse<T = unknown> {
+  statusCode: number;
+  message: string;
+  data?: T;
+  details?: unknown;
+}
+```
+
+Wrappers throw on non-2xx (and some 404s are really empty states, not failures); authenticated wrappers take the JWT `accessToken` as their last argument — see the [REST overview](/For-Developers/Rain-SDK/API-Reference#error-behavior) for error behavior in depth.
+
+## Related pages
+
+* [Architecture](/For-Developers/Rain-SDK/Architecture) — the build/execute split these conventions live in
+* [Pools and sub-pools](/For-Developers/Rain-SDK/Pools-and-Subpools) — where option and side indexes come from
+* [Environments](/For-Developers/Rain-SDK/Environments-and-Configuration) — token decimals and addresses per environment

@@ -1,33 +1,119 @@
 ---
 title: "Protocol Fees and Builder Rewards"
-description: "Rain uses a fee structure to sustain the protocol and incentivize builders and participants, including market creators, liquidity providers, and resolvers."
+description: "The 5% trading fee, who receives each slice, the RAIN buyback-and-burn, and referrer rewards"
 ---
 
-uilding on Rain Protocol means plugging into a sustainable ecosystem where every participant is incentivized to keep the markets moving. The protocol uses a transparent fee structure to reward the people providing the logic, liquidity, and resolutions.
+Every fill on a Rain market — AMM trade or order-book match — charges the taker a
+**5% fee on the traded amount**. The fee is taken on top of the trade and never
+enters the option's prize pot, so winners always claim the full pot with no
+settlement deduction. All numbers on this page are verified against the deployed
+contracts and are identical on development, stage, and production.
 
-### **Standard Trading Fees**
+## How the fee splits
 
-Every market on Rain collected a **5% fee** from its total trading volume. This fee is automatically split to support the protocol and those who help maintain it:
+| Slice                  | Rate | Who receives it                                                                                                                                                |
+| ---------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Liquidity reward       | 1.2% | Whoever provided the liquidity being consumed — **AMM LPs** on AMM trades, the **maker** (resting order's owner) on order-book fills. See the breakdown below. |
+| RAIN buyback-and-burn  | 2.5% | Nobody — the platform share is swapped to RAIN on-chain at claim time and **burned**                                                                           |
+| Market creator         | 1.0% | The pool owner, at claim time (split with a referrer if one is set — see below)                                                                                |
+| Resolver — oracle part | 0.1% | The resolution oracle                                                                                                                                          |
+| Resolver — closer part | 0.2% | Whoever triggers the market closure                                                                                                                            |
 
-- **Market Creator (1%)**: For the user or builder who launched the market.
-- **Liquidity Providers (1.2%)**: For those funding the pool to enable trading.
-- **Resolver (0.3%)**: For the party that verifies and settles the final outcome.
-- **\$RAIN Buyback-and-Burn (2.5%)**: Half of every fee is used to buy and burn \$RAIN tokens, directly linking token scarcity to protocol usage.
-- **AI Oracle Fee**: Public markets using the AI Oracle for resolution incur an additional **\$1 flat fee** from the creator to cover the oracle's services.
+These are governed by per-market fee parameters readable on-chain from any market
+contract (`liquidityFee()`, `platformFee()`, `creatorFee()`, `resultResolverFee()`,
+`closingFee()`). They are set at the factory and tunable by Rain without a code
+change, so treat the percentages above as the current configuration rather than
+immutable constants.
 
-**Note on Resolution Rewards:** If a market uses the AI Oracle, the 0.3% is split between the Oracle (0.1%) and the user who triggers the market closure (0.2%). In manual resolutions, the closer receives the full 0.3% if their proposed answer is correct.
+<Note>
+  The raw on-chain values are expressed **out of 1,000**, not in basis points:
+  `liquidityFee() = 12` means 1.2%, `platformFee() = 25` means 2.5%, and so on. Keep
+  this in mind when reading the values yourself — and see the naming warning below
+  about the SDK's `getCreateMarketFees`.
+</Note>
+
+## AMM trades vs order-book fills
+
+The total is **5% on both trading models** — only the liquidity slice changes
+hands differently:
+
+|                                             | AMM trade                                                                                                                  | Order-book fill                                                                                    |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Protocol slices (burn + creator + resolver) | 3.8%                                                                                                                       | 3.8%                                                                                               |
+| Liquidity slice (1.2%)                      | Swap fee accrued to the option's **LP reward accumulator**; LPs collect it automatically when they add or remove liquidity | **Maker rebate** (`MAKER_REBATE_FEE = 12`) paid directly to the resting order's owner on each fill |
+| **Taker pays**                              | **5.0%**                                                                                                                   | **5.0%**                                                                                           |
+
+There is no separate LP swap fee on order-book fills — the maker rebate takes the
+liquidity slice's place, compensating the maker for resting on the book. A
+separate order-execution fee parameter also exists but is currently set to zero.
+
+## Referrer rewards
+
+Markets can carry a `referrer` address, set at creation by the Rain platform. When
+one is set, the referrer receives **half of the creator fee** (0.5% of volume) at
+claim time and the pool owner keeps the other half; with no referrer the creator
+keeps the full 1.0%. This is the on-chain half of Rain's builder-reward program —
+the program's terms themselves (who qualifies, how the referrer gets attached) are
+managed by Rain, not by the SDK.
+
+## The oracle fixed fee is currently off
+
+The factory also defines a fixed per-option oracle fee for market creation
+(`oracleFixedFee()`), historically intended as a \$1-per-option charge for
+AI-resolved markets. It is **currently set to zero on all three environments** —
+appeals fund the oracle out of the resolver share instead. This matches what
+[`getCreateMarketFees`](/For-Developers/Rain-SDK/Creating-a-Market#getcreatemarketfees) reads live
+(`oracleFeePerOption: 0n`).
+
+## What has no fee
+
+* **Split and merge** — exact 1:1 both ways; see [Split & merge](/For-Developers/Rain-SDK/Split-and-Merge).
+* **Claiming winnings** — winners receive their full payout; the 5% was already
+  collected from takers during trading.
+* **Cancelling orders** — escrowed tokens or shares are returned in full.
+
+## A naming trap in the SDK
+
+`getCreateMarketFees` returns a field called `liquidityFeeBps`. Despite the name,
+it is the **raw on-chain `liquidityFee` value** (`12n`), which the contract applies
+out of 1,000 — the real per-trade LP fee is **1.2%**, not 12 basis points. The
+SDK's own create-market approval math divides the value by 10,000, so it
+contributes only a small (\~0.12%) buffer to the [create-market approval
+amount](/For-Developers/Rain-SDK/Creating-a-Market#market-fees). Don't surface `liquidityFeeBps`
+as "the trading fee" in a UI without converting it.
 
 <Frame>
   ![Main Protocol Fees](/images/Main-Protocol-Fees.png)
 </Frame>
 
-### **Builder Rewards**
+## Builder Rewards
 
-Our Builder Program is designed for those launching their own frontends or niche applications using the Rain SDK. As a builder, you earn a direct share of the activity your platform generates.
+Our Builder Program is designed for those launching their own frontends or niche
+applications using the Rain SDK. As a builder, you earn a direct share of the
+activity your platform generates.
 
-- **Baseline Reward**: Builders receive a percentage of the total trading volume generated by their application. The exact percentage will be finalized soon through a DAO decision..
-- **Stacking Rewards**: Builders can significantly increase these earnings by taking on multiple roles. If you act as the market creator, initial liquidity provider, and resolver, your total rewards can reach up to **2.5%** of the volume.
+* **Baseline reward** — builders receive a percentage of the total trading volume
+  generated by their application. The exact percentage will be finalized through a
+  DAO decision. On-chain this is delivered through the `referrer` mechanism
+  described above.
+* **Stacking rewards** — builders can significantly increase these earnings by
+  taking on multiple roles. If you act as the market creator, the initial liquidity
+  provider, and the resolver, your total rewards can reach up to **2.5%** of the
+  volume (1.0% creator + 1.2% liquidity + 0.3% resolver).
+* **Liquidity providers** earn **1.2%** of the trading volume their specific pool
+  generates, collected automatically when they add or remove liquidity.
 
-**Related topics:**
+<Note>
+  Building on the Entropy Layer instead? Its markets draw from a single shared
+  liquidity pool and use a different fee model — see
+  [Fees on the Entropy Layer](/For-Developers/Entropy-Layer/Fee-Structure).
+</Note>
 
-[Fees on the Entropy Layer](/For-Developers/RNG-Layer/Fee-Structure)
+## Related pages
+
+* [Creating a market](/For-Developers/Rain-SDK/Creating-a-Market#market-fees) — creation-time fees and approval amounts
+* [Disputes and appeals](/For-Developers/Rain-SDK/Disputes-Appeals) — dispute and appeal fees (separate from the trading fee)
+* [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market) — resolver bonds
+* [Managing liquidity](/For-Developers/Rain-SDK/Liquidity) — how LPs collect their accrued 1.2%
+* [Fees on the Entropy Layer](/For-Developers/Entropy-Layer/Fee-Structure) — the shared-pool fee model for RNG markets
+

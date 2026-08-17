@@ -1,0 +1,76 @@
+---
+title: "API: Market Data"
+description: "Price-history data and the whitelisted-token price feed"
+---
+
+Read-only price endpoints: the per-market price history used for charts, and the
+whitelisted-token USD price feed. Envelope, auth and error rules are in the
+[REST overview](/For-Developers/Rain-SDK/API-Reference).
+
+## Price data
+
+<AccordionGroup>
+  <Accordion title="getPriceData — GET /price-data/get-price-data">
+    ```typescript
+    getPriceData(params: PriceDataParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param             | Type                                             | Notes                                                 |
+    | ----------------- | ------------------------------------------------ | ----------------------------------------------------- |
+    | `contractAddress` | `string`                                         | The market's **contract address**, not the pool `_id` |
+    | `side`            | `1 \| 2`                                         | 1 = Yes, 2 = No                                       |
+    | `filter`          | `'1H' \| '6H' \| '1D' \| '1W' \| '1M' \| 'ALL'?` | Time window                                           |
+
+    Price-history points for charting one side of a market:
+
+    ```typescript title="getPriceData — response (side: 1, filter: '1D')"
+    {
+      statusCode: 200,
+      message: "Price Data",
+      data: [
+        {
+          _id: "6a60c9487ccdd76caf4c8bff",
+          contractAddress: "0x209a30b9c52d1583b0fbf6493894eb07569bca84",
+          pool: "6a60c9487ccdd76caf4c8bdb",
+          subPool: "6a60c9487ccdd76caf4c8bdd",
+          subPoolIndex: 1,
+          side: 1,
+          sideFunds: 50000000,      // token smallest units on this side
+          allFunds: 100000000,
+          price: 0.5,               // = sideFunds / allFunds
+          percentage: 50,
+          transactionHash: "0xcf4a23da5a9330ccc5b72499ad7393497319d9271a25b8…",
+          createdAt: "2026-07-22T13:44:40.493Z",
+          updatedAt: "2026-07-22T13:44:40.493Z"
+        }
+      ]
+    }
+    ```
+
+    One point per price-changing transaction; live updates for the same series
+    arrive over the socket via `onSyncPrice` — see [Real-time](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).
+  </Accordion>
+
+  <Accordion title="getTokenPrice — GET /whitelisted-tokens/get-token-price?tokenAddress=…">
+    ```typescript
+    getTokenPrice(tokenAddress: string): Promise<ApiResponse<unknown>>
+    ```
+
+    The odd one out: takes a bare string (no params object) and no
+    `accessToken`. Returns the USD price for a **whitelisted** token.
+
+    **Whitelist 404 gotcha:** any token outside the backend's
+    whitelist — including the development environment's own mock USDT
+    (`0xCa4f…25F4`) — throws:
+
+    ```text
+    API error (404): {"msg":"Token not found in whitelist"}
+    ```
+
+    Note the non-standard `{"msg": …}` body. Treat this 404 as "no price
+    available", not as a failure, and don't expect it to work for the dev
+    mock token at all.
+
+    The success shape is not documented here: the dev token is not whitelisted, so there is no example response.
+  </Accordion>
+</AccordionGroup>

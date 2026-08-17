@@ -1,93 +1,591 @@
 ---
-title: "Analytics & History"
-description: "Build charts, track user performance, and display market activity."
+title: "API: Investments and Analytics"
+description: "Volumes, PnL, TVL, positions and portfolio analytics"
 ---
 
-A good trading interface gives users clear visibility into their past actions and the broader market trends. The Rain SDK includes several read-only methods specifically for pulling historical data.
+Everything under `/investments/*`: the user's positions and portfolio, PnL
+analytics, platform-wide TVL/volume, and per-pool activity feeds. All
+amounts are plain JSON numbers in the pool token's smallest unit (6 decimals
+for USDT pools) unless a field name says USD. See the
+[REST overview](/For-Developers/Rain-SDK/API-Reference) for envelope, auth and pagination rules.
 
-Because the `Rain` class is stateless, you can fetch all of this information without requiring the user to connect a wallet. You can use these methods to build out the visual side of your application, from price charts to global leaderboards.
+<Note>
+  **Casing is inconsistent and load-bearing.** The real method names are
+  `calculateUserPNL`, `calculateUserPNLPerPool`, `getPlatformTVL` and
+  `getTVLGraph` (uppercase), but `getUserPnlGraph` and `getPnlByPoolId`
+  (lowercase). Spellings like `calculateUserPnl`, `getPlatformTvl` or
+  `getTvlGraph` do not exist.
+</Note>
 
-## The Subgraph Requirement
+## Positions
 
-Unlike standard market queries that read directly from the blockchain or the Rain API, the analytics methods require querying indexed data.
+<AccordionGroup>
+  <Accordion title="getUserPositions — GET /investments/{poolId}/user-positions (auth required)">
+    ```typescript
+    getUserPositions(params: UserPositionsParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
 
-To use any of the history or analytics methods, you must provide a `subgraphUrl` when initializing your Rain client. If this configuration is missing, the SDK will throw an error when you try to call these methods.
+    | Param          | Type     | Notes      |
+    | -------------- | -------- | ---------- |
+    | `poolId`       | `string` | Pool `_id` |
+    | `subPoolIndex` | `number` | 1-based    |
 
-```typescript
-import { Rain } from '@buidlrrr/rain-sdk';
+    Your Yes/No position in one sub-pool:
 
-// Analytics require the Subgraph URL to be configured
-const rain = new Rain({
-  environment: 'production',
-  subgraphUrl: 'https://...', // Required for transaction history / analytics
-  subgraphApiKey: 'your-api-key' // Optional, depending on your Subgraph setup
-});
-```
+    ```typescript title="getUserPositions — response"
+    {
+      statusCode: 200,
+      message: "User positions retrieved successfully.",
+      data: {
+        poolId: "6a60c9487ccdd76caf4c8bdb",
+        subPoolIndex: 1,
+        subPoolQuestion: "Will it rain in Israel on July 21, 2026?",
+        token: { symbol: "USDTm", decimals: 6 },
+        claimed: boolean,
+        positions: [
+          {
+            side: 1,             // 1 = Yes, 2 = No
+            sideName: "Yes",
+            shares: 0,
+            avgBuyPrice: 0,
+            payoutOnWin: 0
+          }
+        ]
+      }
+    }
+    ```
+  </Accordion>
 
-## Market Price History
+  <Accordion title="getOpenPositions — GET /investments/{poolId}/open-positions (auth required)">
+    ```typescript
+    getOpenPositions(params: OpenPositionsParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
 
-Every time shares are bought or sold, the Automated Market Maker (AMM) adjusts the price. Traders look at these price movements to understand how the crowd's opinion has shifted over time.
+    | Param    | Type     |
+    | -------- | -------- |
+    | `poolId` | `string` |
 
-You can fetch this historical data using the `getPriceHistory` method.
+    Open (unresolved) positions across the whole pool — no `subPoolIndex`
+    needed:
 
-```typescript
-// Fetch historical price data for a specific market
-const priceHistory = await rain.getPriceHistory({
-  marketAddress: '0x...',
-  interval: '1h', // '5m' | '15m' | '1h' | '4h' | '1d'
-  option: 0,
-});
-```
+    ```typescript title="getOpenPositions — response (empty account)"
+    {
+      statusCode: 200,
+      message: "Open positions retrieved successfully.",
+      data: {
+        poolId: "6a60c9487ccdd76caf4c8bdb",
+        poolQuestion: "Will it rain in Israel on July 21, 2026?",
+        token: { symbol: "USDTm", decimals: 6 },
+        positions: []    // per-position objects when non-empty
+      }
+    }
+    ```
+  </Accordion>
 
-This method returns structured data (`PriceHistoryResult`) that you can easily plug into charting libraries to build candlestick or line graphs for your users.
+  <Accordion title="getUserSharePositions — GET /investments/{poolId}/user-share-positions (auth required)">
+    ```typescript
+    getUserSharePositions(params: UserSharePositionsParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
 
-## Tracking Profit and Loss (PnL)
+    | Param    | Type     |
+    | -------- | -------- |
+    | `poolId` | `string` |
 
-Traders always want to know how their portfolio is performing. Instead of calculating this manually by indexing every past trade, you can let the SDK do the math.
+    Share-level breakdown for the pool. The envelope is identical in shape
+    to `getOpenPositions` (`{ poolId, poolQuestion, token, positions: [] }`);
+    per-position fields are undocumented here.
+  </Accordion>
 
-The `getPnL` method calculates a user's net profit or loss based on their historical activity.
+  <Accordion title="searchInvestedPools — GET /investments/search-invested-pools (auth required)">
+    ```typescript
+    searchInvestedPools(params: SearchInvestedPoolsParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
 
-```typescript
-// Fetch the PnL for a specific user
-const userPnL = await rain.getPnL({
-  address: '0x...',
-  marketId: '...', // Optional - omit for aggregate PnL
-});
-```
+    | Param      | Type                                           | Notes                                                |
+    | ---------- | ---------------------------------------------- | ---------------------------------------------------- |
+    | `question` | `string`                                       | Free-text over pools you invested in                 |
+    | `status`   | `'all' \| 'active' \| 'closed' \| PoolStatus?` | Also accepts the meta-values `all`/`active`/`closed` |
+    | `sortBy`   | `'value' \| 'recent'?`                         |                                                      |
+    | `limit`    | `number?`                                      |                                                      |
 
-You can display this number prominently on a user's dashboard so they know exactly where they stand.
+    ```typescript title="searchInvestedPools — response (no matches)"
+    {
+      statusCode: 200,
+      message: "No matching pools found",
+      data: []
+    }
+    ```
+  </Accordion>
 
-## Building Leaderboards
+  <Accordion title="getUserInvestedPools — GET /investments/user-invested-pools (auth required)">
+    ```typescript
+    getUserInvestedPools(params: UserInvestedPoolsParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
 
-Competition is a great way to drive volume and engagement. If you want to gamify your application, you can pull the top performers directly from the protocol.
+    | Param    | Type      |
+    | -------- | --------- |
+    | `limit`  | `number?` |
+    | `offset` | `number?` |
 
-The `getLeaderboard` method gives you a ranked list of the most profitable wallets.
+    ```typescript title="getUserInvestedPools — response (empty account)"
+    {
+      statusCode: 200,
+      message: "User invested pools retrieved successfully.",
+      data: {
+        pools: [],
+        total: 0,
+        pages: 0,
+        currentPage: 1
+      }
+    }
+    ```
+  </Accordion>
 
-```typescript
-// Fetch the top traders on the protocol
-const topTraders = await rain.getLeaderboard({
-  timeframe: '7d', // '24h' | '7d' | '30d' | 'all'
-  sortBy: 'pnl', // 'pnl' | 'volume' | 'winRate'
-  first: 10,
-});
-```
+  <Accordion title="getUserInvestedLivePoolsCount — GET /investments/user-invested-live-pools-count (auth required)">
+    ```typescript
+    getUserInvestedLivePoolsCount(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
 
-You can use this data to run weekly trading competitions, distribute rewards, or just let users brag about their rank.
+    ```typescript title="getUserInvestedLivePoolsCount — response"
+    {
+      statusCode: 200,
+      message: "User invested live pools count retrieved success…",
+      data: 0        // bare number, not an object
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
 
-## Transaction and Trade History
+## PnL
 
-Sometimes users need to audit their past actions, or they want to see the recent trades made by others in a specific market. The SDK provides several different methods to pull these logs.
+<AccordionGroup>
+  <Accordion title="calculateUserPNL — GET /investments/calculate-user-PNL (auth required)">
+    ```typescript
+    calculateUserPNL(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
 
-For example, to decode a single transaction, you use the `getTransactionDetails` method and pass the specific transaction hash:
+    No params — this method takes none.
 
-```typescript
-const details = await rain.getTransactionDetails({ txHash: '0x...' });
-```
+    ```typescript title="calculateUserPNL — response"
+    {
+      statusCode: 200,
+      message: "User PNL calculated successfully",
+      data: {
+        userId: "6a6106ab7ccdd76caf63b2d4",
+        totalEnterInvestment: 0,
+        totalExitInvestment: 0,
+        totalInvestment: 0,
+        totalClaimed: 0,
+        totalClaimedFee: 0,
+        pnl: 0,
+        pendingInvestmentUSD: 0,
+        claimableCount: 0
+      }
+    }
+    ```
+  </Accordion>
 
-You can also pull broader lists of activity using these methods:
+  <Accordion title="calculateUserPNLPerPool — GET /investments/calculate-user-PNL-per-pool (auth required)">
+    ```typescript
+    calculateUserPNLPerPool(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
 
-- `getTransactions({ address: '0x...', first: 20 })`: Fetch wallet transaction history.
-- `getMarketTransactions({ marketAddress: '0x...', first: 50 })`: Get all recent transactions for a specific market.
-- `getTradeHistory({ address: '0x...', marketAddress: '0x...' })`: Get a specific user's entire trade history.
+    Per-pool breakdown of the same PnL aggregates.
 
-Using these methods, you can build a "Recent Activity" feed for your market pages, showing new buys and sells as they settle on-chain.
+    ```typescript title="calculateUserPNLPerPool — response (empty account)"
+    {
+      statusCode: 200,
+      message: "User PNL calculated successfully",   // identical to calculateUserPNL's
+      data: {
+        data: []    // the per-pool array — note the double nesting
+      }
+    }
+    ```
+
+    **Double-nested `data.data`** — the per-pool array lives at `data.data`,
+    mirroring `calculateUserTotalVolume`'s nesting. The outer `data` is an
+    object, not the array, so naive destructuring breaks. Per-entry fields
+    are undocumented here.
+  </Accordion>
+
+  <Accordion title="getPnlByPoolId — GET /investments/pnl/{poolId} (auth required)">
+    ```typescript
+    getPnlByPoolId(params: PnlByPoolIdParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type     |
+    | -------- | -------- |
+    | `poolId` | `string` |
+
+    **404 means "no position", not failure.** With no investment
+    in the pool, the call throws
+
+    ```text
+    API error (404): {"statusCode":404,"message":"No investments found for this user in the specified pool"}
+    ```
+
+    Catch it and treat as an empty state.
+  </Accordion>
+
+  <Accordion title="getUserPnlGraph — GET /investments/get-user-pnl-graph (auth required)">
+    ```typescript
+    getUserPnlGraph(params: UserPnlGraphParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param       | Type                                  | Notes |
+    | ----------- | ------------------------------------- | ----- |
+    | `timeframe` | `'day' \| 'week' \| 'month' \| 'all'` |       |
+
+    ```typescript title="getUserPnlGraph — response"
+    {
+      statusCode: 200,
+      message: "Investment volume retrieved successfully.",
+      data: {
+        graph: [
+          {
+            label: "21 Jul 2026",
+            pnl: 0,
+            timestamp: "2026-07-21T00:00:00.000Z",
+            _synthetic: boolean   // backfilled zero-points are flagged
+          }
+        ],
+        totalPnl: 0
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getTopWinnersLosers — GET /investments/top-winners-losers">
+    ```typescript
+    getTopWinnersLosers(params: TopWinnersLosersParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param        | Type                                   | Notes          |
+    | ------------ | -------------------------------------- | -------------- |
+    | `timeFilter` | `'all' \| 'day' \| 'week' \| 'month'?` | The only param |
+
+    ```typescript title="getTopWinnersLosers — response"
+    {
+      statusCode: 200,
+      message: "Top 10 winners and losers retrieved successfully",
+      data: {
+        winners: [],       // same entry shape as losers
+        losers: [
+          {
+            userId: "6a327d25fd78701bbbe1c2b5",
+            totalEnterInvestment: 41683730200,
+            totalExitInvestment: 0,
+            totalClaimed: 39602464407,
+            totalClaimedFee: 0,
+            totalInvestment: 41683730200,
+            poolsCount: 1,
+            pnl: -2081265793,
+            user: { walletAddress: "0xc343…9c0f" }
+          }
+        ]
+      }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Volume & investment totals
+
+<AccordionGroup>
+  <Accordion title="getUserTotalInvestment — GET /investments/user-total-investment (auth required)">
+    ```typescript
+    getUserTotalInvestment(params: UserTotalInvestmentParams, accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type     |
+    | -------- | -------- |
+    | `poolId` | `string` |
+
+    Your total invested in one pool. **Payload arrives under `details`, not
+    `data`:**
+
+    ```typescript title="getUserTotalInvestment — response"
+    {
+      statusCode: 200,
+      message: "User's total investment calculated successfully",
+      details: { totalInvestment: 0 }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getUserOverallInvestment — GET /investments/user-over-all-investment (auth required)">
+    ```typescript
+    getUserOverallInvestment(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Same shape as above but across all pools — also under `details`:
+
+    ```typescript title="getUserOverallInvestment — response"
+    {
+      statusCode: 200,
+      message: "User's overall investment calculated successfull…",
+      details: { totalInvestment: 0 }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="calculateUserTotalVolume — GET /investments/calculate-user-total-volume (auth required)">
+    ```typescript
+    calculateUserTotalVolume(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Note the double-nested `data.data`:
+
+    ```typescript title="calculateUserTotalVolume — response"
+    {
+      statusCode: 200,
+      message: "User total volume calculated successfully",
+      data: {
+        data: { totalVolume: 0 }
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="calculateUserOpenInterest — GET /investments/calculate-user-open-interest (auth required)">
+    ```typescript
+    calculateUserOpenInterest(accessToken: string): Promise<ApiResponse<unknown>>
+    ```
+
+    ```typescript title="calculateUserOpenInterest — response"
+    {
+      statusCode: 200,
+      message: "User Open Interest calculated successfully",
+      data: {
+        userId: "6a6106ab7ccdd76caf63b2d4",
+        totalOpenInterest: 0
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getOptionsTotalVolume — GET /investments/options-total-volume">
+    ```typescript
+    getOptionsTotalVolume(params: OptionsTotalVolumeParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type     |
+    | -------- | -------- |
+    | `poolId` | `string` |
+
+    Volume split per sub-pool:
+
+    ```typescript title="getOptionsTotalVolume — response"
+    {
+      statusCode: 200,
+      message: "Total volume by options fetched successfully",
+      data: [
+        { subPoolIndex: 1, totalVolume: 109523808 }
+      ]
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getPlatformVolume — GET /investments/platform-volume">
+    ```typescript
+    getPlatformVolume(accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    ```typescript title="getPlatformVolume — response"
+    {
+      statusCode: 200,
+      message: "Platform Total volume calculated successfully",
+      data: { totalVolume: 3458453946125 }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## TVL & graphs
+
+<AccordionGroup>
+  <Accordion title="getPlatformTVL — GET /investments/platform-tvl">
+    ```typescript
+    getPlatformTVL(accessToken?: string): Promise<ApiResponse<{ tvl: number }>>
+    ```
+
+    ```typescript title="getPlatformTVL — response"
+    {
+      statusCode: 200,
+      message: "Platform TVL calculated successfully",
+      data: { tvl: 584849523006 }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getTVLGraph — GET /investments/TVL-graph">
+    ```typescript
+    getTVLGraph(accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    No params — returns daily points (28 in a dev sample):
+
+    ```typescript title="getTVLGraph — response"
+    {
+      statusCode: 200,
+      message: "TVL data retrieved successfully.",
+      data: [
+        { createdAt: "2026-07-22T00:00:00.000Z", tvl: 1.0000000009202771e+21 }
+      ]
+    }
+    ```
+
+    `tvl` values in this graph arrive as very large floats (\~1e21),
+    unlike `getPlatformTVL`'s token-unit number — the two series
+    are not directly comparable without checking scaling against your own data.
+  </Accordion>
+
+  <Accordion title="getInvestmentVolumeGraph — GET /investments/investment-volume-graph">
+    ```typescript
+    getInvestmentVolumeGraph(params: InvestmentVolumeGraphParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param       | Type                         |
+    | ----------- | ---------------------------- |
+    | `timeframe` | `'day' \| 'week' \| 'month'` |
+
+    ```typescript title="getInvestmentVolumeGraph — response (timeframe: 'week')"
+    {
+      statusCode: 200,
+      message: "Investment volume retrieved successfully.",
+      data: [
+        { date: "Jun 15, 2026", totalVolume: 1.0000000029352172e+21 }
+      ]
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Pool analytics
+
+<AccordionGroup>
+  <Accordion title="getPoolActivity — GET /investments/{poolId}/pool-activity">
+    ```typescript
+    getPoolActivity(params: PoolActivityParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type      |
+    | -------- | --------- |
+    | `poolId` | `string`  |
+    | `limit`  | `number?` |
+    | `offset` | `number?` |
+
+    Human-readable activity feed for a pool:
+
+    ```typescript title="getPoolActivity — response"
+    {
+      statusCode: 200,
+      message: "Pool activities retrieved successfully.",
+      data: {
+        activities: [
+          {
+            type: "MarketSettled",
+            subPool: {
+              _id: "6a60c9487ccdd76caf4c8bdd",
+              question: "Will it rain in Israel on July 21, 2026?",
+              subPoolIndex: 1
+            },
+            outcome: "No",
+            description: "\"Will it rain in Israel on July 21, 2026?\" has b…",
+            timestamp: "2026-07-22T14:02:08.180Z"
+          }
+        ],
+        total: 7,
+        pages: 3,
+        currentPage: 1
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getTopHolders — GET /investments/{poolId}/top-holders">
+    ```typescript
+    getTopHolders(params: TopHoldersParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param          | Type      | Notes   |
+    | -------------- | --------- | ------- |
+    | `poolId`       | `string`  |         |
+    | `subPoolIndex` | `number`  | 1-based |
+    | `limit`        | `number?` |         |
+    | `offset`       | `number?` |         |
+
+    Holders are split by side, each side independently paginated:
+
+    ```typescript title="getTopHolders — response"
+    {
+      statusCode: 200,
+      message: "Top holders retrieved successfully.",
+      data: {
+        yes: {
+          holders: [
+            {
+              user: { username: "0x9318…", _id: "6a5f62a67ccdd76cafc54b9c" },
+              side: 1,
+              shares: 90476192
+            }
+          ],
+          total: 2, pages: 1, currentPage: 1
+        },
+        no: {
+          holders: [ /* same shape, side: 2 */ ],
+          total: 1, pages: 1, currentPage: 1
+        }
+      }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## RAIN burn
+
+Platform and per-pool RAIN burn stats. Both endpoints return their payload under
+`details`, not `data`.
+
+<AccordionGroup>
+  <Accordion title="getTotalBurned — GET /rain-token/total-burned">
+    ```typescript
+    getTotalBurned(accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    Platform-wide RAIN burned:
+
+    ```typescript title="getTotalBurned — response"
+    {
+      statusCode: 200,
+      message: "Total Rain Tokens burned and Crash Game Burned c…",
+      details: {
+        totalBurned: 180637.6148878106   // RAIN, human units
+      }
+    }
+    ```
+  </Accordion>
+
+  <Accordion title="getBurnPerPool — GET /rain-token/per-pool/{poolId}">
+    ```typescript
+    getBurnPerPool(params: RainBurnPerPoolParams, accessToken?: string): Promise<ApiResponse<unknown>>
+    ```
+
+    | Param    | Type     |
+    | -------- | -------- |
+    | `poolId` | `string` |
+
+    A pool with no burn record still returns 200 with a zeroed payload (not a 404):
+
+    ```typescript title="getBurnPerPool — response (no burn record)"
+    {
+      statusCode: 200,
+      message: "No Rain Token burn record found for this pool",
+      details: {
+        poolAddress: "0x209a30b9c52d1583b0fbf6493894eb07569bca84",
+        totalBurned: 0
+      }
+    }
+    ```
+  </Accordion>
+</AccordionGroup>

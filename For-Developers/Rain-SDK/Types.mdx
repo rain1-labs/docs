@@ -1,0 +1,131 @@
+---
+title: "Types and Exports"
+description: "What the package exports, and the shapes worth knowing by heart"
+---
+
+Everything is exported from the package root and ships with full type declarations, so
+your editor is the fastest reference for any individual shape. This page covers what
+that does *not* give you: what is and isn't exported, and the handful of types whose
+values you have to get right.
+
+```typescript title="imports.ts"
+import {
+  Rain, RainAA, RainSocket,
+  TradingModel, OptionSide, signLoginMessage,
+  type RawTransaction, type EnterOptionTxParams,
+  type LoginParams, type LoginResult, type TokenConfig,
+  type ApiResponse, type PublicPoolsParams, type PoolStatus,
+  type RainSocketEvent, type EnterOptionEventData,
+} from 'rain-sdk-v2';
+```
+
+Per-operation parameter types (`EnterOptionTxParams`, `AddLiquidityTxParams`,
+`PublicPoolsParams`, …) are documented field by field on the page for that operation —
+see [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions), [Liquidity](/For-Developers/Rain-SDK/Liquidity),
+[Creating a market](/For-Developers/Rain-SDK/Creating-a-Market) and the
+[REST API](/For-Developers/Rain-SDK/API-Reference) section.
+
+## Not exported
+
+Three groups are visible in method signatures but cannot be imported by name:
+
+* `SellOptionTxParams` — the only `*TxParams` left out of the root export.
+  `buildSellOptionTx` still accepts a structurally-typed object, so this only matters
+  if you want the name.
+* The on-chain read results `EntrySharesResult` (`{ returnedShares, expectedReward }`),
+  `SellProceedsResult` (`{ proceeds, sharesSold }`) and `OrderLevelInfo`
+  (`{ headIndex, tailIndex, count, isInitialized }`).
+* The internal create-market helpers (`validateCreateMarketParams`,
+  `normalizeBarValues`, `uploadMetaData`) — the `exports` map blocks deep imports too.
+
+## The values you have to get right
+
+Options are 1-based, prices are 1e18-scaled, `slippageTolerance` is a whole-number
+percent, and `deadline` is an absolute unix timestamp in seconds — never a duration.
+[Conventions](/For-Developers/Rain-SDK/Conventions) explains each one.
+
+```typescript title="tx/types.d.ts · api/types.d.ts"
+enum TradingModel { AMM = 0, OrderBook = 1 }
+
+enum OptionSide { Yes = 1, No = 2 }   // there is no 0 side
+
+type PoolStatus =
+  | 'New' | 'Live' | 'Closing_Soon' | 'Pending_Finalization'
+  | 'Waiting_for_Result' | 'Dispute_Window_Open' | 'Under_Dispute'
+  | 'Appeal_Window_Open' | 'Under_Appeal' | 'Closed';
+```
+
+`ApproveTxParams.amount` is required and must be greater than zero — infinite
+approvals were removed in v2.0.0.
+
+## The shapes everything flows through
+
+Every builder produces a `RawTransaction`; every REST wrapper resolves to an
+`ApiResponse`; `Rain` and `RainAA` are configured with `RainCoreConfig` and
+`RainConfig`.
+
+```typescript title="types.d.ts · api/types.d.ts · tx/types.d.ts"
+interface RawTransaction {
+  to: `0x${string}`;
+  data: `0x${string}`;
+  value?: bigint;
+}
+
+interface ApiResponse<T = unknown> {
+  statusCode: number;
+  message: string;
+  data?: T;
+  details?: unknown;   // a few endpoints use this instead of data
+}
+
+interface RainCoreConfig {              // new Rain(...)
+  environment?: 'development' | 'stage' | 'production';
+  rpcUrl?: string;
+  apiUrl?: string;
+}
+
+interface RainConfig {                  // new RainAA(...) — browser only
+  walletClient: WalletClient;           // viem
+  chain: Chain;                         // viem
+  alchemyApiKey?: string;               // optional in the type, required at runtime
+  paymasterPolicyId?: string;           // optional in the type, required at runtime
+  rpcUrl?: string;
+}
+```
+
+Non-2xx responses **throw** `Error('API error (<status>): <body>')` rather than
+resolving with an error envelope — use try/catch, not `statusCode` checks. See the
+[REST overview](/For-Developers/Rain-SDK/API-Reference).
+
+`ApiConfig` (`{ apiUrl, accessToken? }`) is the last argument of every standalone REST
+function — the wrappers (`getPublicPools`, `getUserOrders`, …) are also exported from
+the package root as plain functions, and `ApiConfig` is how you point them at an API
+host and token without a `Rain` instance. `TokenConfig`
+(`{ address, symbol, decimals, oracle_fixed_fee_per_option }`) is what `getTokenConfig`
+returns. `login` takes `LoginParams`
+(`{ signature, walletAddress, smartWalletAddress, referredBy? }`) and resolves directly
+to `LoginResult` (`{ accessToken, userId }`) — the one method with no envelope. See
+[Authentication](/For-Developers/Rain-SDK/Authentication).
+
+## Socket events
+
+`RainSocketEvent` is the union of every wire event name — note `dispute-time-extented`
+is misspelled on the wire, and the SDK matches the server:
+
+```typescript title="socket/RainSocket.d.ts"
+type RainSocketEvent =
+  | 'enter-option' | 'exit-option' | 'liquidity' | 'split' | 'merge'
+  | 'remove-liquidity' | 'sync-price' | 'order-created' | 'order-cancelled'
+  | 'order-filled' | 'pool-closed' | 'pool-reverted' | 'pool-token-set'
+  | 'streamingStatusChanged' | 'winner' | 'winner-proposer'
+  | 'reveal-winner-available' | 'dispute-opened' | 'oracle-created'
+  | 'dispute-time-extented' | 'appeal-opened' | 'appeal-winner-calculated'
+  | 'dispute-winner' | 'appeal-winner' | 'claim-reward' | 'dispute-refund'
+  | 'appeal-refund' | 'resolution-refund' | 'resolver-reward'
+  | 'notifications' | 'pool';
+```
+
+Each event has a matching `*EventData` type exported from the root. Most wrap
+`pool` / `subPool` as `Record<string, any>` plus one event-specific object;
+`SyncPriceEventData` is the structured exception. Payloads and channel naming are in
+the [event catalog](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).

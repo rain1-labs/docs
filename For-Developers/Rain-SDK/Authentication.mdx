@@ -1,45 +1,219 @@
 ---
-title: 'Authentication'
-description: 'Establish an authenticated session to securely interact with the Rain backend for advanced features.'
+title: "Authentication"
+description: "Wallet-signature login and access tokens"
 ---
 
-While basic on-chain reads are public, certain advanced features like batch cancellations or time extensions require your app to talk to the Rain backend. To do this safely, you need to establish an authenticated session. The `login` method uses a simple two-step process. Have the user sign their lowercased wallet address, and the SDK will exchange that signature for a JWT access token.
+Rain's REST API authenticates with a JWT access token. You obtain one by signing a
+message with your wallet and calling `rain.login()`. There is no separate signup
+flow — `login` **registers the user on first call** (login-or-register), so the same
+code path works for new and returning wallets.
+
+The message you sign is deliberately simple: it is the **lowercased wallet address
+itself**, signed with `personal_sign`. Sign the lowercased form — that is what the
+backend verifies against.
+
+## Step 1 — Sign the login message
+
+### With the SDK helper (viem)
+
+`signLoginMessage` handles the lowercasing for you. It takes a viem `WalletClient`
+and the wallet address:
+
+```typescript title="sign-with-helper.ts"
+import { signLoginMessage } from 'rain-sdk-v2';
+import { createWalletClient, custom } from 'viem';
+import { arbitrum } from 'viem/chains';
+
+const walletClient = createWalletClient({
+  chain: arbitrum,
+  transport: custom(window.ethereum),
+});
+
+const [walletAddress] = await walletClient.getAddresses();
+const signature = await signLoginMessage(walletClient, walletAddress);
+```
+
+Signature from `dist/auth/signMessage.d.ts`:
 
 ```typescript
-// 1. Sign the message
-const message = walletAddress.toLowerCase();
-const signature = await walletClient.signMessage({ message });
+signLoginMessage(walletClient: WalletClient, walletAddress: `0x${string}`): Promise<string>
+```
 
-// 2. Authenticate
+### Manually (any signer)
+
+The helper is a convenience, not a requirement. Any `personal_sign` of the
+lowercased address produces a valid login signature:
+
+<CodeGroup>
+  ```typescript title="sign-manually-viem.ts"
+  const signature = await walletClient.signMessage({
+    account: walletAddress,
+    message: walletAddress.toLowerCase(),
+  });
+  ```
+
+  ```typescript title="sign-manually-ethers.ts"
+  import { Wallet } from 'ethers';
+
+  const wallet = new Wallet(process.env.PRIVATE_KEY!);
+  const signature = await wallet.signMessage(wallet.address.toLowerCase());
+  ```
+</CodeGroup>
+
+The ethers variant is handy in Node scripts and backends, where you have a private
+key rather than a browser wallet. The `Rain` class is stateless and safe on the
+server, so the whole login flow works without a browser.
+
+## Step 2 — Call `rain.login()`
+
+```typescript
+login(params: LoginParams): Promise<LoginResult>
+```
+
+`LoginParams` (from `dist/auth/types.d.ts`):
+
+| Field                | Type     | Required | Description                                                       |
+| -------------------- | -------- | -------- | ----------------------------------------------------------------- |
+| `signature`          | `string` | yes      | Signed message (`personal_sign` of the lowercased wallet address) |
+| `walletAddress`      | `string` | yes      | EOA wallet address                                                |
+| `smartWalletAddress` | `string` | yes      | Smart account / AA wallet address                                 |
+| `referredBy`         | `string` | no       | Optional referral code                                            |
+
+`LoginResult`:
+
+| Field         | Type     | Description                              |
+| ------------- | -------- | ---------------------------------------- |
+| `accessToken` | `string` | JWT access token                         |
+| `userId`      | `string` | Backend user ID (Mongo ObjectId, 24-hex) |
+
+```typescript title="login.ts"
+import { Rain } from 'rain-sdk-v2';
+
+const rain = new Rain({ environment: 'development' });
+
 const { accessToken, userId } = await rain.login({
   signature,
   walletAddress,
-  smartWalletAddress: smartAccount, // from RainAA.connect()
-});
-
-// 3. Use the token in authenticated calls
-const txs = await rain.buildCancelAllOpenOrdersTx({
-  marketId: "...",
-  marketContractAddress: "0x...",
-  walletAddress,
-  accessToken,
+  smartWalletAddress, // e.g. the address returned by rainAA.connect()
 });
 ```
 
-### Parameters (LoginParams)
+`smartWalletAddress` is a required field in `LoginParams` even if you are not using
+[smart accounts](/For-Developers/Rain-SDK/Account-Abstraction).
 
-| Parameter | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `signature` | `string` | Yes | personal_sign of the lowercased wallet address |
-| `walletAddress` | `string` | Yes | EOA wallet address |
-| `smartWalletAddress` | `string` | Yes | Smart account address (from RainAA.connect()) |
-| `referredBy` | `string` | No | Optional referral code |
+Response (token redacted):
 
-**Returns:** `Promise<LoginResult>`
-
-```typescript
-interface LoginResult {
-  accessToken: string; // JWT, pass to authenticated SDK methods
-  userId: string; // Backend user ID
+```json title="login response"
+{
+  "accessToken": "<jwt>",
+  "userId": "6a6106ab7ccdd76caf63b2d4"
 }
 ```
+
+The `accessToken` is a standard JWT whose payload carries the backend `_id`, the
+lowercased `walletAddress`, and `iat`/`exp` claims. In practice `exp` has been
+7 days after `iat`, but treat the lifetime as backend policy — verify with
+`checkTokenExpiration` rather than hardcoding it.
+
+Unlike the other REST wrappers, `login` resolves directly to `LoginResult` — it is
+not wrapped in the `ApiResponse` envelope.
+
+### The raw endpoint (integrating without the SDK)
+
+If you call the backend directly, note that **the wire field names differ from
+the SDK params** — the SDK renames them for you:
+
+```text
+POST {apiUrl}/auth/login-or-register-with-walletAddress
+Content-Type: application/json
+```
+
+```json title="request body (wire format)"
+{
+  "sign": "<personal_sign of the lowercased wallet address>",
+  "walletAddress": "0x…",
+  "userSmartAddress": "0x…",
+  "referredBy": "<optional referral code>"
+}
+```
+
+The signature field is **`sign`**, not `signature`, and the smart-account field
+is **`userSmartAddress`**, not `smartWalletAddress`. The raw response is
+`{ "token": "<jwt>", "user": { "_id": "<userId>", … } }` — the SDK extracts
+`token` and `user._id` into `LoginResult` for you.
+
+## Step 3 — Pass the token to REST methods
+
+Every authenticated REST wrapper takes `accessToken` as its **last argument**:
+
+```typescript title="use-token.ts"
+// Required-auth method: token is mandatory
+const bookmarks = await rain.getBookmarks({ page: 1, limit: 10 }, accessToken);
+
+// Some read methods accept it optionally
+const followers = await rain.getFollowers({ userId }, accessToken);
+```
+
+These wrappers return the standard envelope
+`ApiResponse<T> = { statusCode, message, data?, details? }` — see the
+[REST API overview](/For-Developers/Rain-SDK/API-Reference) for the full catalog and which methods
+require auth.
+
+## Checking token validity
+
+`checkTokenExpiration` asks the backend whether a token is still valid:
+
+```typescript
+checkTokenExpiration(accessToken: string): Promise<ApiResponse<unknown>>
+```
+
+```typescript title="check-token.ts"
+const res = await rain.checkTokenExpiration(accessToken);
+```
+
+Response:
+
+```json title="checkTokenExpiration response"
+{
+  "statusCode": 200,
+  "message": "Token is valid",
+  "isExpired": false
+}
+```
+
+Note that `isExpired` sits at the top level of the response, not under `data`.
+When the token expires, run the sign-and-login flow again — the SDK surface has
+no refresh-token method.
+
+## Full flow (Node/ethers)
+
+```typescript title="full-login-flow.ts"
+import { Rain } from 'rain-sdk-v2';
+import { Wallet } from 'ethers';
+
+const rain = new Rain({ environment: 'development' });
+const wallet = new Wallet(process.env.PRIVATE_KEY!);
+
+// 1. Sign the lowercased address
+const signature = await wallet.signMessage(wallet.address.toLowerCase());
+
+// 2. Login (registers on first call)
+const { accessToken, userId } = await rain.login({
+  signature,
+  walletAddress: wallet.address,
+  smartWalletAddress: wallet.address, // plain-EOA script, no AA
+});
+
+// 3. Call authenticated endpoints — token goes last
+const bookmarks = await rain.getBookmarks({ page: 1, limit: 10 }, accessToken);
+```
+
+This script passes the EOA address as `smartWalletAddress` because it does not use
+account abstraction. If you use `RainAA`, pass the smart account address returned
+by `rainAA.connect()` instead.
+
+## Next steps
+
+* [Smart accounts](/For-Developers/Rain-SDK/Account-Abstraction) — gasless transactions with session keys
+* [REST API overview](/For-Developers/Rain-SDK/API-Reference) — wrapper catalog and auth requirements
+* [Environments](/For-Developers/Rain-SDK/Environments-and-Configuration) — which backend your login targets

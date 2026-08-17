@@ -1,0 +1,170 @@
+---
+title: "Order Book"
+description: "Place, cancel and inspect limit orders, including postOnly"
+---
+
+Markets created with `TradingModel.OrderBook` (1) trade through an on-chain limit order book. The SDK gives you builders for placing and cancelling orders, on-chain reads for inspecting the book directly, and a REST wrapper (`getOrderBook`) for aggregated bid/ask data.
+
+Prices on-chain are **1e18-scaled** (`500000000000000000n` = 50%); options are **1-based**; `OptionSide.Yes = 1`, `OptionSide.No = 2`. See [Conventions](/For-Developers/Rain-SDK/Conventions).
+
+<Warning>
+  Two of the on-chain reads on this page — `getUserActiveBuyOrders` and `getUserActiveSellOrders` — currently revert with signature `0x5416eb98` (the Diamond proxy's `FunctionNotFound` error) on every deployed market, both AMM and OrderBook models: the deployed contracts do not expose the `userActiveBuyOrders(address)` getter the SDK's ABI encodes. Treat these two reads as broken pending an upstream fix and use the REST [`getUserOrders`](/For-Developers/Rain-SDK/REST-Orders) endpoint instead. The other five reads on this page work on **both** trading models — on AMM markets they simply return zero/empty values. Example failure:
+
+  ```text title="revert.txt"
+  The contract function "userActiveBuyOrders" reverted with the following signature:
+  0x5416eb98
+  ...
+  Details: execution reverted
+  ```
+</Warning>
+
+## Placing orders
+
+### buildPlaceBuyOrderTx
+
+```typescript title="signature.ts"
+buildPlaceBuyOrderTx(
+  params: PlaceBuyOrderTxParams & { walletAddress: `0x${string}` }
+): Promise<RawTransaction[]>
+```
+
+Async: it checks `walletAddress`'s base-token allowance and prepends an approval transaction if needed (buy orders lock base tokens).
+
+```typescript title="place-buy-order.ts"
+import { OptionSide } from 'rain-sdk-v2';
+
+const txs = await rain.buildPlaceBuyOrderTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,                        // 1-based option index
+  optionSide: OptionSide.Yes,
+  price: 500000000000000000n,        // 50%, 1e18 scale
+  amount: 10_000_000n,               // 10 USDT (6 decimals)
+  postOnly: false,                   // optional, default false
+  walletAddress: '0xYourWallet',
+});
+// txs = [approveTx?, placeBuyOrderTx] — send in order
+```
+
+### buildPlaceSellOrderTx
+
+```typescript title="signature.ts"
+buildPlaceSellOrderTx(params: PlaceSellOrderTxParams): RawTransaction
+```
+
+**Synchronous** — no `await`, and no approval transaction: you are selling shares you already hold, and the contract escrows them.
+
+```typescript title="place-sell-order.ts"
+const tx = rain.buildPlaceSellOrderTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSide: OptionSide.Yes,
+  price: 700000000000000000n,   // 70%, 1e18 scale
+  shares: 5_000_000n,           // from getUserOptionShares
+  postOnly: false,              // optional, default false
+});
+```
+
+### postOnly semantics
+
+Both place builders accept an optional `postOnly` flag (added in v2.0.12):
+
+* `postOnly: true` — the order rests directly on the book without matching. If the price would cross the opposite side (a buy crossing a resting ask, or a sell crossing a resting bid), the transaction **reverts with `OrderWouldCross`** (declared in the market ABI) — the order never matches against the book; it either rests in full or reverts.
+* `postOnly: false` (default) — unchanged taker-then-maker behaviour: the order matches the opposite book first and only the residual rests.
+
+## Cancelling orders
+
+```typescript title="signatures.ts"
+buildCancelBuyOrdersTx(params: CancelBuyOrdersTxParams): RawTransaction
+buildCancelSellOrdersTx(params: CancelSellOrdersTxParams): RawTransaction
+```
+
+Both are **synchronous** and cancel one or more orders in a single transaction. `optionSides`, `prices`, and `orderIDs` are parallel arrays — one entry per order to cancel. Order IDs come from the order-placement event (e.g. `PlaceBuyOrder`) or from the [REST order endpoints](/For-Developers/Rain-SDK/REST-Orders).
+
+```typescript title="cancel-buy-orders.ts"
+const tx = rain.buildCancelBuyOrdersTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSides: [1, 1],                                    // Yes, Yes
+  prices: [500000000000000000n, 600000000000000000n],
+  orderIDs: [1n, 2n],
+});
+```
+
+`buildCancelSellOrdersTx` has the identical parameter shape.
+
+## On-chain reads
+
+All reads take `option` (1-based `bigint`) and `optionSide` (`number`, 1 = Yes / 2 = No) where applicable, and return plain values.
+
+| Method                                                                            | Returns                              | Description                                                                                                                                |
+| --------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `getFirstBuyOrderPrice({ marketContractAddress, option, optionSide })`            | `bigint`                             | Best bid price, 1e18-scaled. Example: `10000000000000000n` (1%).                                                                           |
+| `getFirstSellOrderPrice({ marketContractAddress, option, optionSide })`           | `bigint`                             | Best ask price, 1e18-scaled. Example: `990000000000000000n` (99%).                                                                         |
+| `getBuyOrdersAtPrice({ marketContractAddress, option, optionSide, price })`       | `OrderLevelInfo`                     | Buy-side level info at an exact price.                                                                                                     |
+| `getSellOrdersAtPrice({ marketContractAddress, option, optionSide, price })`      | `OrderLevelInfo`                     | Sell-side level info at an exact price.                                                                                                    |
+| `getUserActiveBuyOrders({ marketContractAddress, userAddress })`                  | `bigint`                             | Count of the user's active buy orders. **Currently reverts on every deployed market** (see the warning above) — use REST `getUserOrders`.  |
+| `getUserActiveSellOrders({ marketContractAddress, userAddress })`                 | `bigint`                             | Count of the user's active sell orders. **Currently reverts on every deployed market** (see the warning above) — use REST `getUserOrders`. |
+| `checkOrderExists({ marketContractAddress, option, optionSide, price, orderID })` | `{ exists: boolean; index: bigint }` | Whether a specific order is still on the book, and its position.                                                                           |
+
+`OrderLevelInfo` describes one price level of the book:
+
+```typescript title="order-level-info.ts"
+interface OrderLevelInfo {
+  headIndex: bigint;
+  tailIndex: bigint;
+  count: bigint;
+  isInitialized: boolean;
+}
+```
+
+## Aggregated book via REST: getOrderBook
+
+For UI-style bid/ask ladders, use the REST wrapper instead of walking price levels on-chain:
+
+```typescript title="signature.ts"
+getOrderBook(
+  params: { pool: string; limit?: number; offset?: number },
+  accessToken?: string
+): Promise<ApiResponse<unknown>>
+```
+
+`pool` is the pool's Mongo ObjectId (24-hex), not the contract address. Response (trimmed to one option):
+
+```json title="response.json"
+{
+  "statusCode": 200,
+  "message": "Order book fetched successfully",
+  "data": [
+    {
+      "option": "1",
+      "optionDetail": { "optionName": "Yes", "choiceIndex": 1, "_id": "6a60c9487ccdd76caf4c8bde" },
+      "subPool": "6a60c9487ccdd76caf4c8bdd",
+      "subPoolIndex": 1,
+      "bids": [],
+      "asks": [
+        {
+          "pricePerShare": 0.5,
+          "side": 1,
+          "subPool": "6a60c9487ccdd76caf4c8bdd",
+          "totalShares": 90476192,
+          "count": 1,
+          "optionDetail": { "optionName": "Yes", "choiceIndex": 1, "_id": "6a60c9487ccdd76caf4c8bde" },
+          "optionDetailsId": "6a60c9487ccdd76caf4c8bde",
+          "earliestOrder": "2026-07-22T13:44:40.486Z"
+        }
+      ],
+      "sumOfAllSharesBids": 0,
+      "sumOfAllSharesAsks": 90476192
+    }
+  ]
+}
+```
+
+REST prices are plain decimals (`0.5` = 50%), unlike the 1e18-scaled bigints used on-chain. One entry is returned per option **side** — a market with N options returns 2N entries. In each entry, `subPoolIndex` identifies the market option, while the top-level `option` field and `optionDetail.choiceIndex` identify the Yes/No **side** (1 = Yes, 2 = No) — the same `choiceIndex` trap described in [Conventions](/For-Developers/Rain-SDK/Conventions). The example above is trimmed to a single entry — see the full example on the [REST orders page](/For-Developers/Rain-SDK/REST-Orders). `optionDetailsId` appears both on each entry and inside every bid/ask level (the entry-level one is trimmed from the example above).
+
+## Related
+
+* [Protocol fees](/For-Developers/Rain-SDK/Protocol-Fees) — the 5% trading fee, of which 1.2% is paid to the maker as a rebate on order-book fills.
+* [REST orders API](/For-Developers/Rain-SDK/REST-Orders) — your orders (`getUserOrders`, `getUserOrderByPoolId`), per-pool listings, single-order lookup.
+* [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data) — `onOrderCreated`, `onOrderCancelled`, `onOrderFilled` per pool.
+* [AMM trading](/For-Developers/Rain-SDK/Trading-and-positions) — for `TradingModel.AMM` markets.

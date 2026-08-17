@@ -1,222 +1,156 @@
 ---
-title: "Trading & Positions"
-description: "Build interfaces for buying shares, tracking portfolios, and claiming winnings."
+title: "Trading and Positions (AMM)"
+description: "Enter and sell options against the AMM"
 ---
 
-Once a market is live, participants can start taking positions. The Rain SDK allows you to construct trading actions and query user data directly from the protocol.
+Markets created with `TradingModel.AMM` (0) trade against an automated market maker. You buy shares with `buildEnterOptionTx` and sell them with `buildSellOptionTx`; the read helpers `getEntryShares`, `getSellProceeds`, and `getClaimableAmount` let you quote trades and positions before building anything.
 
-Because trades happen against our Automated Market Maker (AMM), your users get instant execution. They do not have to wait for a counterparty to match their order. You can use the stateless Rain class to build the raw transactions for these trades, and then execute them using standard wallets or our RainAA gas-sponsored accounts.
+Options are **1-based**, `OptionSide.Yes = 1` / `OptionSide.No = 2`, `slippage` is a whole-percent bigint (`5n` = 5%), and `deadline` is an **absolute unix timestamp in seconds** (default `now + 600` when omitted) — see [Conventions](/For-Developers/Rain-SDK/Conventions).
 
-## Buying Options
+## Buying: buildEnterOptionTx
 
-When a user buys an option, they are purchasing shares of a specific outcome. The price of these shares is determined by the AMM based on the current pool ratios. Here is how you build a standard market order to buy shares.
+```typescript title="signature.ts"
+buildEnterOptionTx(
+  params: EnterOptionTxParams & { walletAddress: `0x${string}` }
+): Promise<RawTransaction[]>
+```
 
-```typescript
-import { Rain } from '@buidlrrr/rain-sdk';
+This builder is **async** because it does real work before encoding: it reads the market's base token, checks `walletAddress`'s allowance (prepending an approval transaction if needed), and — unless you pass `minSharesOut` yourself — calls `getEntryShares` on-chain and applies `slippageTolerance` to compute slippage protection.
 
-const rain = new Rain({ environment: 'production' });
+```typescript title="enter-option.ts"
+import { OptionSide } from 'rain-sdk-v2';
 
-// Build the raw buy transaction
-const buyTx = rain.buildBuyOptionRawTx({
-  marketContractAddress: '0x...',
-  selectedOption: 1n, // The option index (e.g., 0 for Yes, 1 for No)
-  buyAmountInWei: 10_000_000n, // 10 USDT (Arbitrum USDT uses 6 decimals)
+const txs = await rain.buildEnterOptionTx({
+  marketContractAddress: '0xMarket',
+  selectedOption: 1n,            // 1-based option index
+  optionSide: OptionSide.Yes,    // Yes = 1, No = 2
+  buyAmountInWei: 5_000_000n,    // 5 USDT (6 decimals)
+  walletAddress: '0xYourWallet',
+  slippageTolerance: 5n,         // optional, default 5%
+  deadline: BigInt(Math.floor(Date.now() / 1000) + 600), // optional — absolute unix timestamp; omit for the now+600s default
+});
+
+// txs = [approveTx?, enterOptionTx] — send in order
+```
+
+| Field                   | Type                | Required | Description                                                                                                                                   |
+| ----------------------- | ------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `marketContractAddress` | `` `0x${string}` `` | Yes      | Market contract address.                                                                                                                      |
+| `selectedOption`        | `bigint`            | Yes      | Option index, 1-based.                                                                                                                        |
+| `optionSide`            | `OptionSide`        | Yes      | `Yes` (1) or `No` (2).                                                                                                                        |
+| `buyAmountInWei`        | `bigint`            | Yes      | Spend amount in base-token wei.                                                                                                               |
+| `walletAddress`         | `` `0x${string}` `` | Yes      | Buyer's address, used for the allowance check.                                                                                                |
+| `minSharesOut`          | `bigint`            | No       | Minimum shares to accept. Auto-computed from `getEntryShares` + `slippageTolerance` when omitted.                                             |
+| `slippageTolerance`     | `bigint`            | No       | Whole-number percent (`5n` = 5%). Default 5%.                                                                                                 |
+| `deadline`              | `bigint`            | No       | Absolute unix timestamp in seconds. Defaults to `now + 600` (10 minutes) when omitted. A duration like `600n` reverts with `DeadlineExpired`. |
+
+## Selling: buildSellOptionTx
+
+```typescript title="signature.ts"
+buildSellOptionTx(params: SellOptionTxParams): RawTransaction
+```
+
+`buildSellOptionTx` is **synchronous** — it returns a single `RawTransaction`, not a Promise, and needs no `await`. No approval is required either (you are selling shares, not spending tokens).
+
+<Note>
+  On-chain, selling encodes the market contract's `sellOption` function — there is no `exitOption` function. The corresponding real-time event, however, is named `exit-option` (`onExitOption`), so a sell you build here surfaces as an exit-option event on the socket. See [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data#pool-scoped-events).
+</Note>
+
+Because the builder is synchronous, it cannot quote the AMM for you. Compute your own floor with [`getSellProceeds`](#getsellproceeds) and pass it as `minAmountOut`:
+
+```typescript title="sell-option.ts"
+import { OptionSide } from 'rain-sdk-v2';
+
+const quote = await rain.getSellProceeds({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSide: OptionSide.Yes,   // Yes = 1, No = 2
+  shares: 1_000_000n,
+});
+
+const tx = rain.buildSellOptionTx({   // no await — synchronous
+  marketContractAddress: '0xMarket',
+  selectedOption: 1n,
+  optionSide: OptionSide.Yes,
+  sharesAmount: 1_000_000n,
+  minAmountOut: (quote.proceeds * 95n) / 100n,  // 5% slippage floor
+  deadline: BigInt(Math.floor(Date.now() / 1000) + 600), // absolute unix timestamp
 });
 ```
 
-If a user wants to set a specific entry target rather than taking the current AMM price, you can build a limit order instead.
+| Field                   | Type                | Required | Description                                                                                                  |
+| ----------------------- | ------------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
+| `marketContractAddress` | `` `0x${string}` `` | Yes      | Market contract address.                                                                                     |
+| `selectedOption`        | `bigint`            | Yes      | Option index, 1-based.                                                                                       |
+| `optionSide`            | `OptionSide`        | Yes      | `Yes` (1) or `No` (2).                                                                                       |
+| `sharesAmount`          | `bigint`            | Yes      | Shares to sell (see `getUserOptionShares` for your balance).                                                 |
+| `minAmountOut`          | `bigint`            | No       | Minimum base tokens to accept — recommended, since the sync builder computes no slippage protection for you. |
+| `deadline`              | `bigint`            | No       | Absolute unix timestamp in seconds. Defaults to `now + 600` when omitted.                                    |
 
-```typescript
-// Build a limit buy transaction
-const limitTx = rain.buildLimitBuyOptionTx({
-  marketContractAddress: '0x...',
-  selectedOption: 1,
-  pricePerShare: 500000000000000000n, // 0.50 represented in 1e18
-  buyAmountInWei: 10_000_000n,
-  tokenDecimals: 6,
+## Read helpers
+
+All three are on-chain reads (no `accessToken` needed) and return plain values, not the REST `ApiResponse` envelope.
+
+### getEntryShares
+
+Quotes how many shares a buy of `amount` base-token wei would return.
+
+```typescript title="get-entry-shares.ts"
+import { OptionSide } from 'rain-sdk-v2';
+
+const quote = await rain.getEntryShares({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSide: OptionSide.Yes,   // Yes = 1, No = 2
+  amount: 5_000_000n,           // base-token wei
+});
+// => { returnedShares: bigint, expectedReward: bigint }
+```
+
+`buildEnterOptionTx` uses this same call internally to derive `minSharesOut`.
+
+### getSellProceeds
+
+Quotes the base-token proceeds for selling `shares`.
+
+```typescript title="get-sell-proceeds.ts"
+import { OptionSide } from 'rain-sdk-v2';
+
+const quote = await rain.getSellProceeds({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSide: OptionSide.Yes,
+  shares: 1_000_000n,
 });
 ```
 
-## Selling Options
+Example — selling 1.0 shares (6-decimal market) quoted 0.475 USDT:
 
-Users do not have to hold their shares until the market resolves. If the odds shift in their favor, they can sell their position early to lock in a profit. They can also cut their losses if they change their mind.
-
-Notice that for selling, the parameters require a target price and the number of shares, not the dollar value.
-
-```typescript
-// Build the raw sell transaction
-const sellTx = rain.buildSellOptionTx({
-  marketContractAddress: '0x...',
-  selectedOption: 1,
-  pricePerShare: 0.75, // Target price format (0-1)
-  shares: 5_000_000n, // The number of shares to sell
-  tokenDecimals: 6,
-});
-```
-
-## Canceling Orders
-
-If a user places limit orders that have not been filled yet, they might want to cancel them. You can build a transaction to remove these open orders by referencing their specific order IDs.
-
-```typescript
-// Build a transaction to cancel specific open buy orders
-const cancelTx = rain.buildCancelBuyOrdersTx({
-  marketContractAddress: '0x...',
-  orders: [
-    { option: 1, price: 0.5, orderID: 1n },
-    { option: 1, price: 0.6, orderID: 2n },
-  ],
-});
-```
-
-Note: You can use `buildCancelSellOrdersTx` following the exact same structure to cancel open sell orders.
-
-### Batch Cancellations
-
-Manually canceling dozens of orders one by one is a headache. We've added a helper to clear the deck in one go. The `buildCancelAllOpenOrdersTx` method identifies every open order a wallet has on a specific market and groups them into the most efficient set of transactions possible. Since this checks private order books, you'll need to provide an `accessToken`.
-
-```typescript
-const txs = await rain.buildCancelAllOpenOrdersTx({
-  marketId: "664f1a2b...",
-  marketContractAddress: "0xMarketContract...",
-  walletAddress: "0xYourWallet...",
-  accessToken: "eyJhbGciOi...",
-});
-
-if (txs.length === 0) {
-  console.log("No open orders to cancel");
-} else {
-  for (const tx of txs) {
-    await walletClient.sendTransaction(tx);
-  }
+```typescript title="response.ts"
+{
+  proceeds: 475000n,
+  sharesSold: 1000000n
 }
 ```
 
-#### Parameters (CancelAllOpenOrdersTxParams)
+### getClaimableAmount
 
-| Parameter | Type | Required | Description |
-| :-- | :-- | :-- | :-- |
-| `marketId` | `string` | Yes | The market's ID |
-| `marketContractAddress` | `0x${string}` | Yes | The market's on-chain contract address |
-| `walletAddress` | `0x${string}` | Yes | The wallet whose orders to cancel |
-| `accessToken` | `string` | Yes | JWT from rain.login() |
+Returns the base-token amount a user can claim from a resolved option (`0n` when there is nothing to claim — shown below).
 
-## Reading Positions & Portfolio Value
-
-A great trading interface needs clear data. The SDK gives you several read-only methods to fetch a user's current holdings without requiring them to connect a wallet. You simply pass in the user's public address.
-
-```typescript
-// Fetch all open positions for a specific user
-const userPositions = await rain.getPositions('0xUserAddress...');
-
-// Get the specific position for a single market
-const singlePosition = await rain.getPositionByMarket(
-  '0xUserAddress...',
-  'market_id_string'
-);
-
-// Get the total computed value of the user's current portfolio
-const portfolioValue = await rain.getPortfolioValue({
-  userAddress: '0xUserAddress...'
+```typescript title="get-claimable-amount.ts"
+const claimable = await rain.getClaimableAmount({
+  marketContractAddress: '0xMarket',
+  userAddress: '0xYourWallet',
+  option: 1n,
 });
+// => 0n
 ```
 
-These queries return structured data that you can use to populate leaderboards, user dashboards, and historical performance charts.
+Claiming itself is covered in [Claiming](/For-Developers/Rain-SDK/Claiming).
 
-## Advanced Portfolio & Market Lookups
+## Related
 
-These methods help you build richer interfaces by pulling historical participation and specific market details.
-
-### User Investment History
-
-The `getUserInvestments` method returns a full record of every market a user has touched. It includes their total stake and the specific options they held. You can use the `status` filter to separate active trades from settled history. This requires an `accessToken` from `login()`.
-
-```typescript
-const investments = await rain.getUserInvestments({
-  walletAddress: "0xYourWallet...",
-  accessToken: "eyJhbGciOi...",
-  status: "Live",
-  limit: 20,
-  offset: 0,
-});
-```
-
-#### Parameters (GetUserInvestmentsParams)
-
-| Parameter | Type | Required | Description |
-| :-- | :-- | :-- | :-- |
-| `walletAddress` | `string` | Yes | The wallet address to query |
-| `accessToken` | `string` | Yes | JWT from rain.login() |
-| `status` | `MarketStatus` | No | Filter by market status ('Live', 'Closed', 'UnderDispute', etc.) |
-| `limit` | `number` | No | Max results to return |
-| `offset` | `number` | No | Number of results to skip (for pagination) |
-
-**Returns:** `Promise<UserInvestment[]>`
-
-**Key Types**
-
-```typescript
-interface UserInvestment {
-  _id: string;
-  poolId: string;
-  walletAddress: string;
-  investment: any[];
-  totalInvestment: string;
-  pool: Record<string, any>;  // embedded market data
-}
-```
-
-`MarketStatus` values: `'Live' | 'New' | 'WaitingForResult' | 'UnderDispute' | 'UnderAppeal' | 'ClosingSoon' | 'InReview' | 'InEvaluation' | 'Closed' | 'Trading'`
-
-### Fetching a Single Market
-
-If you need to refresh the data for a specific market, `getMarketById` returns the full market object including its title, current status, and metadata.
-
-You can also pass an optional `cache` parameter to this method. This allows you to bypass the browser's HTTP cache by passing `cache: 'no-store'`, or any other valid `RequestCache` value. This is helpful if the API headers cause stale reads, such as when a market still shows a `Live` status even though it has already closed. If you leave this parameter out, the default behavior remains the same.
-
-```typescript
-const market = await rain.getMarketById({
-  marketId: "664f1a2b...",
-  cache: 'no-store' // Optional: bypass browser cache
-});
-
-console.log(market.title, market.status);
-```
-
-#### Parameters (GetMarketByIdParams)
-
-| Parameter | Type | Required | Description |
-| :-- | :-- | :-- | :-- |
-| `marketId` | `string` | Yes | The market's ID |
-| Cache | `RequestCache` | No | Bypasses the browser's HTTP cache<br /> to ensure you get the most recent data. |
-
-**Returns:** `Promise<Market>`
-
-**Key Types**
-
-```typescript
-interface Market {
-  id: string;
-  title: string;
-  totalVolume: string;
-  status: MarketStatus;
-  poolOwnerWalletAddress?: string;
-  contractAddress?: string;
-}
-```
-
-## Claiming Winnings
-
-When a market concludes, it goes through a resolution phase and a short dispute window. Once that window closes, the market is officially settled.
-
-Users who hold shares in the winning outcome can then claim their payout. The payout is drawn from the total pool of funds, after a platform fee is collected.
-
-```typescript
-// Build the raw claim transaction
-const claimTx = await rain.buildClaimTx({
-  marketId: '698c8f116e985bbfacc7fc01',
-  walletAddress: '0x996ea23940f4a01610181D04bdB6F862719b63f0',
-});
-```
-
-This single transaction sends the user's original stake plus their winnings directly to their wallet or smart account.
+* [Protocol fees](/For-Developers/Rain-SDK/Protocol-Fees) — the 5% trading fee charged on every fill and who receives it.
+* [Order book](/For-Developers/Rain-SDK/Order-Book) — limit orders for `TradingModel.OrderBook` markets.
+* [Split & merge](/For-Developers/Rain-SDK/Split-and-Merge) — turn base tokens into complete Yes+No share sets and back.
+* [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data) — `enter-option`/`exit-option` socket channels per pool.

@@ -1,0 +1,265 @@
+---
+title: "Closing a Market"
+description: "AI and manual close flows, choosing and calculating winners"
+---
+
+Passing its end time does not, by itself, stop a market: nothing changes on-chain,
+and trades keep executing until someone actually closes the pool — the REST layer
+reports such markets as `Pending_Finalization`. That close step is what this page
+covers. Only once a pool is closed does the contract reject further trades
+(`PoolClosed()`), and the result, dispute, and claim flow takes over.
+
+Resolution happens **per option**: each sub-pool of a market is resolved
+independently — on-chain even the end time is tracked per option
+(`optionEndTime(option)`) — and every resolution builder on this page takes a
+1-based `option` index identifying which one you are resolving (see
+[Pools and sub-pools](/For-Developers/Rain-SDK/Pools-and-Subpools)).
+
+In the examples, `wallet` stands for whatever executor you use — a viem
+`WalletClient`, an ethers `Signer`, or [`RainAA`](/For-Developers/Rain-SDK/Account-Abstraction). `Rain`
+itself never signs; see [Quickstart](/For-Developers/Rain-SDK/Quickstart) for the execution step.
+
+## The resolution lifecycle
+
+The REST layer reports a `status` on both the pool and each sub-pool. The statuses you
+will encounter, in lifecycle order:
+
+| Status                 | Phase                                                              |
+| ---------------------- | ------------------------------------------------------------------ |
+| `New`                  | Market created, trading not started                                |
+| `Live`                 | Trading open                                                       |
+| `Closing_Soon`         | Trading open, end time approaching                                 |
+| `Pending_Finalization` | End time passed, waiting for someone to close the pool             |
+| `Waiting_for_Result`   | Close initiated, waiting for the resolver's result                 |
+| `Dispute_Window_Open`  | A result was proposed; anyone can dispute until the window elapses |
+| `Under_Dispute`        | A dispute is being resolved                                        |
+| `Appeal_Window_Open`   | Dispute result posted; can be appealed until the window elapses    |
+| `Under_Appeal`         | An appeal is being resolved                                        |
+| `Closed`               | Final — winners can claim                                          |
+
+The on-chain sequence that drives these transitions:
+
+<Steps>
+  <Step title="Close the pool">
+    After `endTime`, call `buildClosePoolAITx` (AI resolver) or
+    `buildClosePoolManualTx` (manual resolver, proposing a winner). Both post a
+    resolver bond.
+  </Step>
+
+  <Step title="Wait out the dispute window">
+    The proposed result can be disputed — and a dispute result appealed — via
+    [`buildOpenDisputeTx`](/For-Developers/Rain-SDK/Disputes-Appeals). If nobody disputes, the
+    result stands.
+  </Step>
+
+  <Step title="The result is computed">
+    The option is resolved on-chain (`optionResolved(option)` becomes `true` and
+    `optionWinner(option)` is set) — in practice by the Rain resolver backend. The
+    SDK also exposes
+    [`buildChooseWinnerTx`](#finalize-a-winner-buildchoosewinnertx) for finalizing
+    the winning side of an option after the pool is closed. The SDK's
+    `buildCalculateWinnerTx` encodes the intended on-chain flow, but on
+    current deployments it is a no-op and is **not** a precondition for claiming —
+    see the warning under
+    [`buildCalculateWinnerTx`](#compute-the-result-buildcalculatewinnertx) below.
+  </Step>
+
+  <Step title="Claim">
+    Winners collect payouts with [`buildClaimTx`](/For-Developers/Rain-SDK/Claiming).
+  </Step>
+</Steps>
+
+## Close with the AI resolver
+
+```typescript title="signature.ts"
+buildClosePoolAITx(params: ClosePoolAITxParams): Promise<RawTransaction[]>
+```
+
+For markets using the AI resolver, closing does not propose a winner — the AI decides.
+The SDK reads the resolver bond amount from the contract and returns
+`[approveTx, closePoolTx]`: an exact-amount approval for the bond, then the
+`closePool` call. Send them in order. The approval is omitted in the edge case of a
+zero bond — iterate the array rather than indexing it. On development markets the
+bond is typically nonzero (e.g. `300000000n` = 300 USDT), so expect two transactions.
+
+That bond read happens **inside** the builder.
+`getResolverBondAmount(uint256 option)` is a function on the **market contract** —
+it is neither a method on the `Rain` class nor exported from `rain-sdk-v2`, so
+there is no `rain.getResolverBondAmount(…)` you can call. To show the bond before
+building, read the contract directly with your own viem or ethers client.
+
+```typescript title="close-pool-ai.ts"
+const txs = await rain.buildClosePoolAITx({
+  marketContractAddress: '0xMarket',
+  option: 1n, // 1-based option index
+});
+
+for (const tx of txs) {
+  await wallet.sendTransaction(tx);
+}
+```
+
+## Close with a manual resolver
+
+```typescript title="signature.ts"
+buildClosePoolManualTx(params: ClosePoolManualTxParams): Promise<RawTransaction[]>
+```
+
+For manually resolved markets, the closer acts as **proposer** and must include the
+side they claim won. Same shape as the AI close — `[approveTx, closePoolTx]` with a
+resolver-bond approval — plus one extra field:
+
+```typescript title="close-pool-manual.ts"
+const txs = await rain.buildClosePoolManualTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  proposedWinner: 1, // 1 = Yes, 2 = No
+});
+
+for (const tx of txs) {
+  await wallet.sendTransaction(tx);
+}
+```
+
+| Field                   | Type                | Required | Description                                            |
+| ----------------------- | ------------------- | -------- | ------------------------------------------------------ |
+| `marketContractAddress` | `` `0x${string}` `` | Yes      | Market contract address                                |
+| `option`                | `bigint`            | Yes      | 1-based option index to close                          |
+| `proposedWinner`        | `number`            | Yes      | Manual close only — winning side (`1` = Yes, `2` = No) |
+
+The bond approval is built for the exact on-chain bond amount — the SDK reads it from
+the market contract when building the transactions, so you don't pass an amount.
+
+## Finalize a winner: `buildChooseWinnerTx`
+
+```typescript title="signature.ts"
+buildChooseWinnerTx(params: ChooseWinnerTxParams): RawTransaction
+```
+
+Finalizes the winning side of an option after the pool is closed. This builder is
+**synchronous** — it returns a `RawTransaction` directly, no `await`:
+
+```typescript title="choose-winner.ts"
+const tx = rain.buildChooseWinnerTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+  optionSide: 1, // 1 = Yes, 2 = No
+});
+
+await wallet.sendTransaction(tx);
+```
+
+## Compute the result: `buildCalculateWinnerTx`
+
+```typescript title="signature.ts"
+buildCalculateWinnerTx(params: CalculateWinnerTxParams): Promise<RawTransaction>
+```
+
+Builds a transaction intended to make the oracle resolver compute the final winner.
+This builder is async because it performs an on-chain read first: it reads
+`optionResolver(option)` from the market contract to find that option's resolver
+address, then encodes a `calculateWinner()` call **to that resolver address** (the
+returned transaction's `to` is the resolver, not the market).
+
+```typescript title="calculate-winner.ts"
+const tx = await rain.buildCalculateWinnerTx({
+  marketContractAddress: '0xMarket',
+  option: 1n,
+});
+
+await wallet.sendTransaction(tx);
+```
+
+<Warning>
+  **On current deployments this transaction is a no-op.**
+  `optionResolver(option)` returns the Rain oracle backend's signer wallet — an
+  **EOA with no contract code** — so the transaction is accepted by the chain but
+  executes nothing. Resolution is in practice performed by the Rain backend itself:
+  markets reach `optionResolved(option) = true` and `optionWinner(option)` set
+  without any `calculateWinner()` call being possible. Do **not** treat sending this
+  transaction as a precondition for claiming. This may change as Rain deploys real
+  resolver contracts, at which point the flow documented here becomes live.
+</Warning>
+
+## Extending resolution time
+
+If a market can't be resolved yet (for example, the underlying event was postponed),
+the resolution deadline can be pushed back. This is a two-step flow **designed
+around a signature issued by the Rain oracle backend**: you request the signature
+over REST, then pass it to the on-chain `extendTime` call. Note that the same
+resolver-is-an-EOA caveat as `buildCalculateWinnerTx` applies (see the warning
+above): `buildExtendTimeTx` targets the address returned by `optionResolver`, which
+on current deployments is the backend's codeless EOA — the transaction executes
+nothing on-chain, and time extension is effected by the Rain backend itself:
+
+<Steps>
+  <Step title="Request a backend signature">
+    Call the authenticated REST wrapper `signOraclesExtendTime`. Per the type
+    declarations it takes the market's **contract address** and your wallet address
+    (not `{ poolId }`):
+
+    ```typescript title="sign-extend-time.ts"
+    const signResult = await rain.signOraclesExtendTime(
+      {
+        contractAddress: '0xMarket',
+        walletAddress: '0xYourWallet',
+      },
+      accessToken // JWT from rain.login()
+    );
+    ```
+  </Step>
+
+  <Step title="Build and send the extend-time transaction">
+    Pass the backend's `signature` and `epoch` to `buildExtendTimeTx`. Like
+    `buildCalculateWinnerTx`, it reads `optionResolver(option)` and targets the
+    resolver address, calling `extendTime(newEndTime, signature)`:
+
+    ```typescript title="extend-time.ts"
+    const { signature, epoch } = signResult.data;
+
+    const tx = await rain.buildExtendTimeTx({
+      marketContractAddress: '0xMarket',
+      option: 1n,
+      newEndTime: BigInt(epoch), // the backend chooses the new end time and signs it — pass it through, don't invent your own
+      signature,                 // 65-byte `0x${string}` from signOraclesExtendTime
+    });
+
+    await wallet.sendTransaction(tx);
+    ```
+  </Step>
+</Steps>
+
+`newEndTime` is an absolute **unix timestamp in seconds** — same as every
+`deadline` parameter in this SDK. Use the `epoch` value the backend signed rather
+than computing your own: the signature and epoch are issued together, freshly per
+call.
+
+`signOraclesExtendTime` is typed as `ApiResponse<unknown>`, but the live response
+is:
+
+```json
+{
+  "statusCode": 200,
+  "message": "Get Sign successfully",
+  "data": {
+    "walletAddress": "0x9318…5550",
+    "signature": "0x…",
+    "epoch": 1784755882
+  }
+}
+```
+
+`walletAddress` echoes yours, `signature` is a 65-byte hex string, and `epoch` is
+unix seconds — the backend-chosen new end time (typically now + the environment's
+dispute window, e.g. +300 s on development). Extract `data.signature` and pass
+`data.epoch` as `newEndTime`.
+
+Watch resolution progress in real time with `RainSocket` helpers such as
+`onPoolClosed`, `onWinnerProposer`, `onRevealWinnerAvailable`, `onWinner`, and
+`onDisputeTimeExtended` — see [Real-time events](/For-Developers/Rain-SDK/WebSockets-and-Live-Data).
+
+## Related pages
+
+* [Disputes and appeals](/For-Developers/Rain-SDK/Disputes-Appeals) — challenging a proposed result
+* [Claiming](/For-Developers/Rain-SDK/Claiming) — payouts after `Closed`
+* [Pools and sub-pools](/For-Developers/Rain-SDK/Pools-and-Subpools) — the market model and statuses

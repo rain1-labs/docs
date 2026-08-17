@@ -1,168 +1,356 @@
 ---
-title: "WebSockets & Live Data"
-description: "Keep your application in sync with the blockchain without constantly polling for updates."
+title: "WebSockets and Live Data"
+description: "RainSocket: connecting, channels, subscription lifecycle, and the full event catalog"
 ---
 
-When you build a trading interface, speed matters. Asking the blockchain for data over and over takes up resources and slows down your front end. Our WebSockets give you a direct feed of activity instead.
+`RainSocket` is the SDK's Socket.IO client for live market data: trades, price
+updates, order-book activity, pool lifecycle, resolution and dispute events, and
+per-user notifications. It works anywhere Socket.IO works — browser or Node — and
+needs no authentication.
 
-The stateless Rain class manages your WebSocket connections. You can use it to listen for specific trades, track market resolutions, or stream real-time prices straight from the Automated Market Maker (AMM).
+## Construction and connection
 
-## Configuring the Client
+The constructor takes the Socket.IO server URL, which is simply the **API URL of
+your environment**:
 
-To use the WebSocket features, you must include a WebSocket RPC URL (`wsRpcUrl`) when initializing the Rain class. Without this parameter, the subscription methods will not function.
+```typescript title="connect-socket.ts"
+import { RainSocket } from 'rain-sdk-v2';
 
-```typescript
-const rain = new Rain({
-  environment: 'development',
-  wsRpcUrl: 'wss://arbitrum-one-rpc.publicnode.com',
-});
+const socket = new RainSocket('https://dev2-api.rain.one');
+socket.connect();
 ```
 
-## Streaming Market Events
+| Environment | Socket URL                   |
+| ----------- | ---------------------------- |
+| development | `https://dev2-api.rain.one`  |
+| stage       | `https://stg2-api.rain.one`  |
+| production  | `https://prod2-api.rain.one` |
 
-If you want to track the lifecycle of a market or build a live feed of recent trades, you use the `subscribeToMarketEvents` method. This lets your application react instantly when someone buys shares, sells their position, or when a market closes.
+Use the `dev2`/`stg2`/`prod2` API URLs above — the same values as `apiUrl` in
+[Environments](/For-Developers/Rain-SDK/Environments-and-Configuration). Older `dev-api.rain.one`-style
+hosts belong to the v1 SDK and do not serve this socket.
+
+Lifecycle methods:
 
 ```typescript
-const unsubscribe = rain.subscribeToMarketEvents({
-  marketAddress: '0x...',
-  eventNames: ['EnterOption', 'Sync'], // Optional filter - omit for all events
-  onEvent: (event) => {
-    console.log(event.eventName, event.args);
-  },
-  onError: (err) => console.error(err),
-});
+connect(): void          // open the Socket.IO connection
+disconnect(): void       // close it
+get isConnected: boolean // current connection state
 ```
 
-### Available Events
+```typescript title="lifecycle.ts"
+socket.connect();
+console.log(socket.isConnected); // true once connected
 
-When listening to market events, you can filter for specific actions using the `eventNames` array. Here are the events emitted by the protocol:
-
-| Category | Events |
-| :-- | :-- |
-| **Trades** | `EnterOption`, `PlaceBuyOrder`, `PlaceSellOrder`,`ExecuteBuyOrder`,<br />`ExecuteSellOrder`,`CancelBuyOrder`, `CancelSellOrder` |
-| **Price sync** | `Sync` - AMM reserve rebalance<br />(emitted once per option pair per trade) |
-| **Lifecycle** | `Claim`, `ChooseWinner`, `ClosePool` |
-
-## Real-time Updates with RainSocket
-
-The `RainSocket` class is built for high-performance frontends that need to react to market changes instantly. It provides a typed WebSocket connection so you can listen for specific events without polling the blockchain. It wraps socket.io and exposes typed event subscriptions.
-
-### Configuring the Connection
-
-To get started, initialize the socket with your environment. The constructor accepts `RainCoreConfig` (the same as the main `Rain` class), though currently only the `environment` parameter is used to route the connection.
-
-```typescript
-import { RainSocket } from '@buidlrrr/rain-sdk';
-
-const socket = new RainSocket({ environment: 'production' });
-
-socket.onConnect(() => {
-  console.log('Connected to Rain WebSocket');
-});
-```
-
-### Available Events
-
-| Method | Event | Callback Data |
-| :-- | :-- | :-- |
-| `onEnterOption(marketId, cb)` | User buys into an option | `EnterOptionEventData` |
-| `onOrderCreated(marketId, cb)` | New limit order placed | `OrderEventData` |
-| `onOrderCancelled(marketId, cb)` | Order cancelled | `OrderEventData` |
-| `onOrderFilled(marketId, cb)` | Order partially/fully filled | `OrderFilledEventData` |
-| `onDisputeOpened(marketId, cb)` | Dispute opened on a market | `DisputeOpenedEventData` |
-| `onAppealWinner(marketId, cb)` | Appeal winner finalized | `AppealWinnerEventData` |
-| `onClaimReward(marketId, userId, cb)` | User's claim confirmed | `ClaimRewardEventData` |
-
-### Example: Live trade feed
-
-```typescript
-const socket = new RainSocket({ environment: 'production' });
-const marketId = "664f1a2b...";
-
-// Subscribe to trades
-const unsubscribe = socket.onEnterOption(marketId, (data) => {
-  for (const inv of data.investments) {
-    console.log(`Option ${inv.optionName}: ${inv.amount} wei invested`);
-  }
-});
-
-// Subscribe to limit orders
-const unsubOrders = socket.onOrderCreated(marketId, (data) => {
-  console.log(`New ${data.order.orderType} order at ${data.order.pricePerShare}`);
-});
-
-// Later: clean up
-unsubscribe();
-unsubOrders();
+// ...later, on teardown
 socket.disconnect();
 ```
 
-### Key Types
+<Warning>
+  **Known duplicate-listener bug.** `RainSocket` re-registers all stored
+  listeners every time the socket (re)connects, but it *also* registers each
+  listener immediately at subscribe time. Net effect: a listener subscribed while
+  the connection is still being established fires **twice** per event (verified —
+  one emit produced two callback invocations after the first connect), and every
+  `socket.io-client` auto-reconnect adds one more duplicate delivery for all
+  existing listeners. Until this is fixed upstream, either subscribe only after
+  `isConnected` is `true` and tear down / re-create the `RainSocket` on
+  connection drops (its listener store is wiped by `disconnect()`, so you
+  re-subscribe from a clean slate), or de-duplicate events in your callback.
+</Warning>
+
+## Channel format
+
+Every event is delivered on a channel name composed of the event and a scope:
+
+| Scope       | Channel format                 | Example                                  |
+| ----------- | ------------------------------ | ---------------------------------------- |
+| Pool-scoped | `${event}/${poolId}`           | `sync-price/665f1c2ab3d4e5f6a7b8c9d0`    |
+| User-scoped | `${event}/${poolId}/${userId}` | `claim-reward/665f.../6a61...`           |
+| User-only   | `${event}/${userId}`           | `notifications/6a6106ab7ccdd76caf63b2d4` |
+| Global      | `${event}`                     | `pool`                                   |
+
+`poolId` and `userId` are the backend Mongo ObjectIds (24-hex) — the same ids
+used by the [REST API](/For-Developers/Rain-SDK/API-Reference), not contract addresses.
+
+## Subscribing
+
+### Typed helpers (recommended)
+
+The class ships 32 `on*` helpers with typed payloads, e.g.
+`onSyncPrice(poolId, cb)`, `onOrderFilled(poolId, cb)`, `onNotifications(userId, cb)`.
+The full catalog with payload shapes is in [The event catalog](#the-event-catalog) below.
+
+**32 helpers, 31 wire events.** The `RainSocketEvent` union has 31 names; the extra
+helper is `claim-reward`, which gets two — `onClaimReward(poolId, cb)` for the
+pool-wide broadcast and `onUserClaimReward(poolId, userId, cb)` for your own user's
+channel. Every other event maps to exactly one helper.
+
+### Generic subscriptions
+
+Three lower-level methods cover anything the helpers do:
 
 ```typescript
-interface EnterOptionEventData {
-  poolId: string;
-  investments: {
-    choiceIndex: number;
-    amount: string; // raw wei
-    optionName?: string;
-  }[];
-  totalInvestmentWei: string;
-  tokenDecimals: number;
-}
+// Any pool-scoped event by name — subscribes to `${event}/${poolId}`
+on(event: RainSocketEvent, poolId: string, callback: (data: any) => void): () => void
 
-interface OrderEventData {
-  poolId: string;
-  order: {
-    _id: string;
-    orderType: 'buy' | 'sell';
-    option: number;
-    optionName?: string;
-    pricePerShare: string;
-    quantity: string; // raw wei
-    createdAt: string;
-  };
-  tokenDecimals: number;
-}
+// Global events (no poolId). Currently only 'pool' (new pool created).
+onGlobal(event: 'pool', callback: (data: PoolEventData) => void): () => void
 
-interface DisputeOpenedEventData {
-  poolId: string;
-  isDisputed: boolean;
-  isAiResolver: boolean;
-  status: string;
-  disputeData: any;
-  winnerDecidedBy: string;
+// A raw channel string, verbatim — use for user-scoped channels or anything else
+onChannel(channel: string, callback: (data: any) => void): () => void
+```
+
+```typescript title="generic-subscribe.ts"
+// Equivalent to socket.onSyncPrice(poolId, cb), but untyped
+socket.on('sync-price', poolId, (data) => console.log(data));
+
+// Global: every new pool platform-wide
+socket.onGlobal('pool', (data) => console.log(data.pool));
+
+// Raw channel — you build the full name yourself
+socket.onChannel(`claim-reward/${poolId}/${userId}`, (data) => console.log(data));
+```
+
+Some wire event names are misspelled — check [The event catalog](#the-event-catalog)
+before subscribing by raw name.
+
+## Unsubscribing
+
+Every subscription method — the typed helpers and the generic three alike —
+returns an **unsubscribe function**. Call it to remove that listener:
+
+```typescript title="unsubscribe.ts"
+const unsubPrice = socket.onSyncPrice(poolId, (data) => {
+  render(data.prices);
+});
+
+// component unmount / page change
+unsubPrice();
+```
+
+Typical UI pattern — collect unsubscribers per view and flush on teardown:
+
+```typescript title="per-view-subscriptions.ts"
+const unsubs: Array<() => void> = [];
+
+unsubs.push(socket.onSyncPrice(poolId, updatePrices));
+unsubs.push(socket.onOrderFilled(poolId, updateOrderBook));
+unsubs.push(socket.onPoolClosed(poolId, showClosedBanner));
+
+function teardown() {
+  unsubs.forEach((u) => u());
 }
 ```
 
-## Live Price Updates
+`disconnect()` closes the underlying connection outright — and it also clears
+**every** registered listener (the internal listener store is emptied, and the
+previously returned unsubscribe functions become no-ops). A later `connect()`
+on the same instance restores nothing: you must re-subscribe from scratch. Use
+the returned unsubscribe functions when you only want to stop listening to
+specific channels while staying connected.
 
-Because Rain uses an AMM, the odds and share prices change every time someone makes a trade. If you want to show users the most accurate entry and exit costs, you need a live price feed.
+## The event catalog
 
-The `subscribePriceUpdates` method sends you the latest calculations directly from the protocol every time a trade triggers a reserve rebalance.
+All names and payload types below come from `dist/socket/RainSocket.d.ts`. Most
+payload fields are declared as `Record<string, any>` (the backend sends full pool
+/ subPool documents whose shape is not typed by the SDK) — the tables list the
+field names and which are optional.
 
-```typescript
-const unsubscribe = rain.subscribePriceUpdates({
-  marketAddress: '0x...',
-  onPriceUpdate: (update) => {
-    // update.prices: OptionPrice[] - fresh prices after each trade
-    // update.triggeredBy: MarketTradeEvent - the event that caused the update
-    console.log(update.prices);
-  },
-  onError: (err) => console.error(err),
+In payloads, `pool` is the market document and `subPool` is the affected sub-market
+(see [Pools and subPools](/For-Developers/Rain-SDK/Pools-and-Subpools)). Ids in channel names
+are Mongo ObjectIds (24-hex), the same ids the REST API uses.
+
+## Pool-scoped events
+
+All helpers in this section take `(poolId, callback)` and listen on the channel
+`${event}/${poolId}`.
+
+### Trading
+
+| Helper              | Wire event         | Payload fields                       |
+| ------------------- | ------------------ | ------------------------------------ |
+| `onEnterOption`     | `enter-option`     | `enterOption`, `pool`, `subPool`     |
+| `onExitOption`      | `exit-option`      | `exitOption`, `pool`, `subPool`      |
+| `onLiquidity`       | `liquidity`        | `enterLiquidity`, `pool`, `subPool`  |
+| `onRemoveLiquidity` | `remove-liquidity` | `removeLiquidity`, `pool`, `subPool` |
+| `onSplit`           | `split`            | `split`, `pool`, `subPool`           |
+| `onMerge`           | `merge`            | `merge`, `pool`, `subPool`           |
+| `onSyncPrice`       | `sync-price`       | `prices[]`, `pool`, `subPool`        |
+
+`onSyncPrice` is the one trading event with a fully typed inner payload — each
+entry in `prices` is:
+
+```typescript title="SyncPriceEventData.prices[]"
+{
+  side: number;         // OptionSide: 1 = Yes, 2 = No
+  price: number;
+  percentage: number;
+  subPoolIndex: number; // 1-based
+}
+```
+
+```typescript title="subscribe-prices.ts"
+const unsub = socket.onSyncPrice(poolId, (data) => {
+  for (const p of data.prices) {
+    console.log(`subPool ${p.subPoolIndex} side ${p.side}: ${p.percentage}%`);
+  }
 });
 ```
 
-## Managing Subscriptions and Cleanup
+### Order book
 
-Both subscription methods return an `unsubscribe` function. It is a best practice to call this function when a user navigates away from a market page to prevent memory leaks.
+| Helper             | Wire event        | Payload fields                                    |
+| ------------------ | ----------------- | ------------------------------------------------- |
+| `onOrderCreated`   | `order-created`   | `order`, `pool`, `subPool`                        |
+| `onOrderCancelled` | `order-cancelled` | `order`, `pool`, `subPool`                        |
+| `onOrderFilled`    | `order-filled`    | `filledOrder`, `pendingOrder?`, `pool`, `subPool` |
 
-If you need to completely shut down the WebSocket connection for the entire Rain instance, you can use the `destroyWebSocket` method.
+`pendingOrder` on `order-filled` is optional — present when a fill is partial and
+a remainder stays on the book. These events fire for
+[order-book model markets](/For-Developers/Rain-SDK/Order-Book) (`TradingModel.OrderBook`).
 
-```typescript
-// Stop listening to specific subscriptions
-unsubscribe();
+### Pool lifecycle
 
-// Cleanup the entire WebSocket connection
-await rain.destroyWebSocket();
+| Helper                     | Wire event               | Payload fields            |
+| -------------------------- | ------------------------ | ------------------------- |
+| `onPoolClosed`             | `pool-closed`            | `pool`, `subPool?`        |
+| `onPoolReverted`           | `pool-reverted`          | *(untyped — `data: any`)* |
+| `onPoolTokenSet`           | `pool-token-set`         | *(untyped — `data: any`)* |
+| `onStreamingStatusChanged` | `streamingStatusChanged` | *(untyped — `data: any`)* |
+
+The `.d.ts` leaves the last three payloads untyped (`any`) — inspect the payload
+at runtime before relying on specific fields.
+
+Note the wire name `streamingStatusChanged` is camelCase, unlike every other
+kebab-case event — relevant if you subscribe via `on()`/`onChannel()`.
+
+### Resolution
+
+| Helper                    | Wire event                | Payload fields       |
+| ------------------------- | ------------------------- | -------------------- |
+| `onWinner`                | `winner`                  | `pool`, `subPool`    |
+| `onWinnerProposer`        | `winner-proposer`         | `pool`, `subPool`    |
+| `onRevealWinnerAvailable` | `reveal-winner-available` | `subPoolId` (string) |
+
+See [Closing a market](/For-Developers/Rain-SDK/Closing-a-Market) for where these fire in the
+resolution flow.
+
+### Disputes and appeals
+
+| Helper                     | Wire event                 | Payload fields                                               |
+| -------------------------- | -------------------------- | ------------------------------------------------------------ |
+| `onDisputeOpened`          | `dispute-opened`           | `subPool`, `eventType` (string)                              |
+| `onOracleCreated`          | `oracle-created`           | `pool`, `subPool`                                            |
+| `onDisputeTimeExtended`    | `dispute-time-extented`    | `pool`, `subPool`                                            |
+| `onAppealOpened`           | `appeal-opened`            | `pool`, `subPool`                                            |
+| `onAppealWinnerCalculated` | `appeal-winner-calculated` | `subPool`                                                    |
+| `onDisputeWinner`          | `dispute-winner`           | `subPool`, `eventType` (string)                              |
+| `onAppealWinner`           | `appeal-winner`            | `subPool`, `eventType` (string), `winnerFinalized` (boolean) |
+
+<Warning>
+  The wire event for `onDisputeTimeExtended` really is spelled
+  **`dispute-time-extented`** — the misspelling is part of the wire protocol. The
+  helper method handles it for you, but if you subscribe generically you must use
+  the misspelled name: `socket.on('dispute-time-extented', poolId, cb)`.
+  Subscribing to a "corrected" `dispute-time-extended` channel receives nothing.
+</Warning>
+
+See [Disputes and appeals](/For-Developers/Rain-SDK/Disputes-Appeals) for the lifecycle
+these events track.
+
+### Claims (broadcast)
+
+| Helper          | Wire event     | Payload fields                   |
+| --------------- | -------------- | -------------------------------- |
+| `onClaimReward` | `claim-reward` | `claimReward`, `pool`, `subPool` |
+
+This is the pool-wide broadcast — it fires for **any** user's claim on the pool.
+For your own user's claims, use the user-scoped variant below.
+
+## User-scoped events
+
+These channels append a user id. The refund/reward helpers take
+`(poolId, userId, callback)` and listen on `${event}/${poolId}/${userId}`;
+`onNotifications` takes `(userId, callback)` and listens on
+`notifications/${userId}`.
+
+| Helper               | Wire channel                          | Payload fields                   |
+| -------------------- | ------------------------------------- | -------------------------------- |
+| `onUserClaimReward`  | `claim-reward/{poolId}/{userId}`      | `claimReward`, `pool`, `subPool` |
+| `onDisputeRefund`    | `dispute-refund/{poolId}/{userId}`    | `claimReward`, `pool`, `subPool` |
+| `onAppealRefund`     | `appeal-refund/{poolId}/{userId}`     | `claimReward`, `pool`, `subPool` |
+| `onResolutionRefund` | `resolution-refund/{poolId}/{userId}` | `claimReward`, `pool`, `subPool` |
+| `onResolverReward`   | `resolver-reward/{poolId}/{userId}`   | `claimReward`, `pool`, `subPool` |
+| `onNotifications`    | `notifications/{userId}`              | *(untyped — `data: any`)*        |
+
+All four refund/reward payloads reuse the same shape — a `claimReward` object
+plus `pool` and `subPool` (the `.d.ts` types `dispute-refund` and `appeal-refund`
+as `DisputeRefundEventData`, which is structurally identical to
+`ClaimRewardEventData`).
+
+```typescript title="user-events.ts"
+const unsubs = [
+  socket.onUserClaimReward(poolId, userId, (d) => notify('Reward claimed', d.claimReward)),
+  socket.onDisputeRefund(poolId, userId, (d) => notify('Dispute bond refunded', d.claimReward)),
+  socket.onNotifications(userId, (n) => pushToInbox(n)),
+];
 ```
+
+See [Claiming](/For-Developers/Rain-SDK/Claiming) for what each refund/reward means
+economically.
+
+## Global events
+
+| Helper      | Wire event | Payload fields        |
+| ----------- | ---------- | --------------------- |
+| `onNewPool` | `pool`     | `pool`, `subMarkets?` |
+
+`onNewPool(callback)` takes no id — it fires for every pool created on the
+platform. It is the only global helper, equivalent to
+`socket.onGlobal('pool', callback)`. Note the payload's second field is named
+`subMarkets` (an array), not `subPools`.
+
+```typescript title="new-pools.ts"
+const unsub = socket.onNewPool((data) => {
+  console.log('new market:', data.pool);
+  console.log('sub-markets:', data.subMarkets);
+});
+```
+
+## Quick reference — all channels
+
+| Channel                               | Fired when                                             |
+| ------------------------------------- | ------------------------------------------------------ |
+| `pool`                                | New pool created (global)                              |
+| `enter-option/{poolId}`               | Shares bought                                          |
+| `exit-option/{poolId}`                | Shares sold                                            |
+| `liquidity/{poolId}`                  | Liquidity added                                        |
+| `remove-liquidity/{poolId}`           | Liquidity removed                                      |
+| `split/{poolId}`                      | Collateral split into Yes+No shares                    |
+| `merge/{poolId}`                      | Yes+No shares merged back                              |
+| `sync-price/{poolId}`                 | Price update                                           |
+| `order-created/{poolId}`              | New order placed                                       |
+| `order-cancelled/{poolId}`            | Order cancelled                                        |
+| `order-filled/{poolId}`               | Order filled (full or partial)                         |
+| `pool-closed/{poolId}`                | Pool/subPool finalized                                 |
+| `pool-reverted/{poolId}`              | Resolution reverted                                    |
+| `pool-token-set/{poolId}`             | Token set for pool                                     |
+| `streamingStatusChanged/{poolId}`     | Streaming toggled                                      |
+| `winner/{poolId}`                     | Winner proposed                                        |
+| `winner-proposer/{poolId}`            | Proposer recorded                                      |
+| `reveal-winner-available/{poolId}`    | Appeal winner ready to reveal                          |
+| `dispute-opened/{poolId}`             | Dispute opened                                         |
+| `oracle-created/{poolId}`             | Dispute oracle deployed                                |
+| `dispute-time-extented/{poolId}`      | Dispute deadline extended (misspelling is on the wire) |
+| `appeal-opened/{poolId}`              | Appeal filed                                           |
+| `appeal-winner-calculated/{poolId}`   | Oracle calculated appeal winner                        |
+| `dispute-winner/{poolId}`             | Dispute decided                                        |
+| `appeal-winner/{poolId}`              | Final appeal winner                                    |
+| `claim-reward/{poolId}`               | Any reward claimed (broadcast)                         |
+| `claim-reward/{poolId}/{userId}`      | Your reward claimed                                    |
+| `dispute-refund/{poolId}/{userId}`    | Dispute bond refunded                                  |
+| `appeal-refund/{poolId}/{userId}`     | Appeal fee refunded                                    |
+| `resolution-refund/{poolId}/{userId}` | Resolution bond refunded                               |
+| `resolver-reward/{poolId}/{userId}`   | Resolver reward paid                                   |
+| `notifications/{userId}`              | Personal notification                                  |

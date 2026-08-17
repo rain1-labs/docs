@@ -5,138 +5,157 @@ description: "Build complete prediction markets, trading applications, and custo
 
 <iframe src="https://www.youtube.com/embed/N4EKYqW0c9M" title="YouTube video player" frameborder="0" className="w-full aspect-video rounded-xl" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen />
 
-The Rain SDK provides the TypeScript tools you need to interact with our protocol on Arbitrum One. You can use it to build, sign, and send transactions for everything from creating new markets to trading options and claiming winnings.
+`rain-sdk-v2` is the official TypeScript SDK for Rain prediction markets on **Arbitrum One**. It gives you typed access to everything the Rain platform does: creating markets, trading options (AMM and order book), managing liquidity, resolving and disputing outcomes, claiming winnings, and the full REST and real-time API surface behind the Rain app.
 
-We designed this SDK specifically for AI coding assistants. Your AI agent can read our provided files, understand the transaction patterns, and write the integration code for you. If you plan to build your project using an AI assistant, you can skip the manual documentation and head directly to the [**Rain for AI Agents**](/For-Developers/Rain-for-Ai-Agents/Built-for-AI-Agents) section.
+```bash
+npm install rain-sdk-v2 viem
+```
 
-Whether you're building a custom frontend, routing trades for your users, or launching specialized pools, the SDK handles the technical execution. By integrating Rain, you plug directly into our automated market maker (AMM) liquidity for logic-based forecasts.
+The public source of the package is [npm](https://www.npmjs.com/package/rain-sdk-v2). There is no public GitHub repository.
 
-If you're building high-speed applications, you can tap into our Entropy Layer. This system uses verifiable randomness through Chainlink VRF to power mathematically-driven risk scenarios. Instead of using the individual pools required for standard prediction markets, the Entropy Layer draws from a single shared liquidity pool. This gives your users instant settlement for fast-paced, random markets across any application built on this layer.
+The package is **ESM-only** (`"type": "module"`), and viem is required for everyone — even server-side; see the [Quickstart](/For-Developers/Rain-SDK/Quickstart) for details.
 
-You can also give your users a simpler trading experience. The SDK includes an account abstraction module. This lets you manage smart accounts and sponsor gas fees, so your users can trade without worrying about network costs.
+This SDK **supersedes `@buidlrrr/rain-sdk`** (v1), which targeted an older contract and API generation. If you are coming from v1, start with the [migration guide](/For-Developers/Rain-SDK/Migration-from-v1).
 
-## Builder Rewards
+<Note>
+  **Building with AI?** The Rain SDK is formatted specifically for AI coding
+  assistants. If you are using tools like Claude Code, Cursor, or Copilot, you can
+  skip the manual instructions and head straight to
+  [**Rain for AI Agents**](/For-Developers/Rain-for-Ai-Agents/Built-for-AI-Agents)
+  to see how your agent can write your setup and integration code for you.
+</Note>
 
-Our Builder Program supports platforms that drive volume or create unique markets. You bring the users and the SDK provides the on-chain infrastructure. **Builders are rewarded through the protocol with a certain percentage of the total trading volume their applications generate** (the exact percentage will be finalized soon through a DAO decision). This is your baseline, but you can increase your earnings by taking on multiple roles within the protocol logic: If you choose to act as the market creator, the initial liquidity provider, and the resolver, those rewards can reach as high as 2.5% of the total volume. The key point is that when your users are active and trading, you see a direct return.
+## SDK Architecture: The Three Pillars
 
-## What You Can Build
+The SDK is deliberately split so that key management never leaks into business logic:
 
-The SDK gives you direct access to the protocol's core functions. Here is what you can do right away.
+| Pillar       | What it is                                                                                                                                                                                                     | Where it runs                                     |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `Rain`       | **Stateless core.** Builds unsigned `RawTransaction` objects (`{ to, data, value? }`), performs on-chain reads via viem, and wraps 80+ REST endpoints. Holds no keys and never signs anything.                  | Anywhere — Node servers, edge functions, browsers |
+| `RainAA`     | **Stateful smart account** built on Alchemy Account Kit. Manages an ERC-4337 smart account with session keys persisted in IndexedDB, so users sign once and subsequent transactions send without wallet popups. | **Browser only**                                  |
+| `RainSocket` | Socket.IO real-time client for live market events — trades, price syncs, order fills, resolutions, disputes, notifications.                                                                                     | Wherever you need live updates                    |
 
-<CardGroup cols={2}>
-  <Card title="Permissionless Market Creation" icon="plus">
-    Launch public or private markets on any verifiable event. You define the options, set the resolution rules, and provide the initial liquidity in a single transaction. Rain is open for anyone to build on, so you never need our approval to start a new pool.
-  </Card>
-
-  <Card title="Trading & Liquidity" icon="arrow-right-arrow-left">
-    Construct interfaces for your users to buy and sell outcome shares against the markets liquidity pool. You can also allow them to supply liquidity to specific markets. Liquidity providers earn a 1.2% fee from the trading volume their specific pool generates.
-  </Card>
-
-  <Card title="Gas-Sponsored Execution" icon="gas-pump">
-    Route transactions through the `RainAA` module. Rain uses Alchemy smart accounts to cover gas costs. Your users can trade and interact with the protocol without needing to hold native ETH in their wallets.
-  </Card>
-
-  <Card title="Live Data Streams" icon="bolt">
-    Connect to our WebSockets to pull live AMM pricing, order history, and market resolution events directly to your front end. This keeps your application in sync with the blockchain without constantly polling for updates.
-  </Card>
-</CardGroup>
-
-## SDK Architecture: The Two Pillars
-
-The SDK is split into two independent classes. This structure separates the logical transaction building from the actual execution.
-
-Here is how the responsibilities are divided between the two modules:
-
-<img
-  src="/images/table-image---for-Rain-(1).png"
-  alt="SDK Architecture Diagram 1"
-  title="SDK Architecture Diagram 1"
-  style={{ width:"100%" }}
-/>
+Because `Rain` only *builds* transactions, you choose how to execute them: hand them to `RainAA.sendTransaction()`, a viem wallet client, or an ethers signer. The [Architecture](/For-Developers/Rain-SDK/Architecture) page walks through this flow in detail.
 
 ### The Execution Flow
 
-1. **Your Application:** The user interacts with your custom frontend.
-2. **The Rain Class:** Your application calls a method here to build an action. All transaction builders return an unsigned RawTransaction containing the to, data, and optional value fields.
-3. **The RainAA Class:** You pass that RawTransaction into this module. It manages the Alchemy smart accounts and signs the transaction via account abstraction, covering the network fees.
-4. **Arbitrum One:** The transaction settles on-chain, interacting with our Diamond Proxy pools and the specific AMM for that option.
+1. **Your application** — the user interacts with your custom frontend.
+2. **The `Rain` class** — your application calls a method here to build an action. All transaction builders return an unsigned `RawTransaction` containing the `to`, `data`, and optional `value` fields.
+3. **The `RainAA` class** — you pass that `RawTransaction` into this module. It manages the Alchemy smart account and signs via account abstraction, covering the network fees. Or you route the same payload through wagmi, ethers, or any provider you already use.
+4. **Arbitrum One** — the transaction settles on-chain, interacting with the Diamond Proxy pools and the specific AMM for that option.
+5. **`RainSocket`** — your frontend stays in sync through live events instead of polling.
 
-### The Rain Class (Stateless)
+## What You Can Build
 
-Rain operates without state. It fetches data, builds unsigned transactions, and subscribes to events. It does not require a connected wallet.
+<CardGroup cols={2}>
+  <Card title="Trading bots and backends" icon="robot">
+    `Rain` is safe on a server: fetch pools, read prices and order books, build
+    transactions, and sign with your own key management.
+  </Card>
 
-You use this class to query the protocol and construct actions. Because it returns a standard RawTransaction, you retain the freedom to decide how to execute it, whether you use RainAA, wagmi, ethers, or another custom provider.
+  <Card title="Full trading frontends" icon="browser">
+    All three pillars together: `Rain` for data and building, `RainAA` for
+    popup-free execution, `RainSocket` for live updates.
+  </Card>
 
-### The RainAA Class (Stateful Execution)
+  <Card title="Permissionless market creation" icon="plus">
+    Launch public or private markets on any verifiable event — you define the
+    options, set the resolution rules, and provide the initial liquidity in a
+    single transaction. Metadata is uploaded to IPFS for you, and you never need
+    Rain's approval to start a new pool.
+  </Card>
 
-RainAA maintains state. It handles the mechanics of account abstraction.
+  <Card title="Trading and liquidity" icon="arrow-right-arrow-left">
+    Build interfaces for buying and selling outcome shares against the AMM or the
+    order book, and let users supply liquidity to specific markets. Liquidity
+    providers earn a 1.2% fee from the volume their pool generates.
+  </Card>
 
-Once your stateless class generates the transaction data, you pass it here. This module takes care of the execution. It sponsors gas costs so your users do not need native ETH to trade.
+  <Card title="Gas-sponsored execution" icon="gas-pump">
+    Route transactions through the `RainAA` module. Rain uses Alchemy smart
+    accounts to cover gas costs, so your users can trade without holding native
+    ETH.
+  </Card>
 
-## Quick Start
+  <Card title="Resolution and dispute tooling" icon="gavel">
+    Close markets, open disputes, appeal outcomes, and claim winnings.
+  </Card>
 
-### Building with AI?
+  <Card title="Live data streams" icon="bolt">
+    Connect to `RainSocket` for live AMM pricing, order fills, and market
+    resolution events pushed straight to your frontend — no polling.
+  </Card>
 
-The Rain SDK is formatted specifically for AI agents. If you are using tools like Claude Code, Cursor, or Copilot, you do not need to read through the manual instructions below. Head straight to the [**Rain for AI Agents**](/For-Developers/Rain-for-Ai-Agents/Built-for-AI-Agents) section to see how your AI can automatically write your setup and integration code.
+  <Card title="Dashboards and analytics" icon="chart-line">
+    REST wrappers for pool listings, PnL, volume graphs, TVL, top holders, and
+    points.
+  </Card>
+</CardGroup>
 
-\
-The Rain SDK is designed to get you reading data and building transactions as quickly as possible. Because the core `Rain` class is stateless, you can start fetching markets and building trade payloads without requiring users to connect a wallet upfront.
+## The Entropy Layer
 
-### Installation
+If you're building high-speed applications, you can tap into our **Entropy Layer**. This system uses verifiable randomness through **Chainlink VRF** to power mathematically-driven risk scenarios.
 
-First, install the SDK into your project using your preferred package manager.
+Instead of using the individual pools required for standard prediction markets, the Entropy Layer draws from a **single shared liquidity pool**. This gives your users **instant settlement** for fast-paced, random markets across any application built on this layer.
 
-```bash
-npm install @buidlrrr/rain-sdk
-npm install viem@^2.0.0  # Required peer dependency
-```
+<CardGroup cols={2}>
+  <Card title="Introduction to the Entropy Layer" icon="dice" href="/For-Developers/Entropy-Layer/Introduction-to-the-RNG-Layer">
+    How verifiable randomness, the shared pool, and instant settlement work.
+  </Card>
 
-### Your First Trade Flow
+  <Card title="Entropy Layer fees" icon="receipt" href="/For-Developers/Entropy-Layer/Fee-Structure">
+    The fee model for shared-pool RNG markets.
+  </Card>
+</CardGroup>
 
-Here is a complete example of how you initialize the client, read active markets from the protocol, build a transaction to buy shares, and execute it.
+## Builder Rewards
 
-1. **Initialize (no wallet needed):** You set up the `Rain` class by pointing it to the `development` environment. This automatically configures the correct factory addresses and API endpoints.
-   ```typescript
-   const rain = new Rain({ environment: 'development' });
-   ```
-2. **Fetch Markets:** You query the protocol for a list of active markets. This pulls data directly from the Rain API.
-   ```typescript
-   const markets = await rain.getPublicMarkets({ limit: 10 });
-   ```
-3. **Build a Buy Transaction:** You define exactly _what_ you want to do. In this case, you are building the raw transaction data to buy \$10 worth of shares in 'Option 1'.
-   ```typescript
-   const rawTx = rain.buildBuyOptionRawTx({
-     marketContractAddress: '0x...',
-     selectedOption: 1n,
-     buyAmountInWei: 10_000_000n,  // 10 USDT (Arbitrum USDT uses 6 decimals)
-   });
-   ```
-4. **Execute:** The SDK hands you back an unsigned `RawTransaction` (`{ to, data, value }`). You then pass this payload to your user's standard wallet provider, or route it through the `RainAA` class for gasless execution.
-   ```typescript
-   await yourProvider.sendTransaction(rawTx);
-   ```
+Our Builder Program supports platforms that drive volume or create unique markets. You bring the users and the SDK provides the on-chain infrastructure. **Builders are rewarded through the protocol with a certain percentage of the total trading volume their applications generate** (the exact percentage will be finalized soon through a DAO decision).
+
+That is your baseline, but you can increase your earnings by taking on multiple roles within the protocol logic: if you act as the **market creator**, the **initial liquidity provider**, and the **resolver**, those rewards can reach as high as **2.5%** of the total volume. Liquidity providers alone earn **1.2%** of the volume their specific pool generates. The key point is that when your users are active and trading, you see a direct return.
+
+See [Protocol Fees and Builder Rewards](/For-Developers/Rain-SDK/Protocol-Fees) for the full 5% fee split and how each slice is paid out on-chain.
 
 ## Essential Links & Next Steps
 
-Everything you need to build is publicly available. Explore our repositories to view the source code or check the typed methods.
+The package is distributed through npm. There is **no public GitHub repository** — every
+signature in these docs is sourced from the package's own `.d.ts` files, so the
+[Full Method Reference](/For-Developers/Rain-SDK/Full-Method-Reference) is your
+authoritative API surface.
 
-- **GitHub Repository:** [github.com/rain1-labs/rain-sdk](http://github.com/rain1-labs/rain-sdk)
-- **NPM Package:** [npmjs.com/package/@buidlrrr/rain-sdk](https://www.npmjs.com/package/@buidlrrr/rain-sdk)
+* **NPM package:** [npmjs.com/package/rain-sdk-v2](https://www.npmjs.com/package/rain-sdk-v2)
+* **Full method reference:** [every public method in one page](/For-Developers/Rain-SDK/Full-Method-Reference)
+* **Types and exports:** [what the package exports](/For-Developers/Rain-SDK/Types)
+* **Migrating from v1?** [Migration from v1](/For-Developers/Rain-SDK/Migration-from-v1)
 
 <CardGroup cols={2}>
-  <Card title="Market Operations" icon="store" href="/For-Developers/Rain-SDK/Creating-a-Market">
-    Learn how to build transactions to create markets, close markets, and choose winners.
+  <Card title="Quickstart" icon="rocket" href="/For-Developers/Rain-SDK/Quickstart">
+    Install, fetch pools, and build your first trade in minutes.
   </Card>
 
-  <Card title="Trading & Positions" icon="chart-line" href="/For-Developers/Rain-SDK/Trading-and-positions">
-    Learn how to build transactions for buying options, selling options, and reading portfolios.
+  <Card title="Architecture" icon="diagram-project" href="/For-Developers/Rain-SDK/Architecture">
+    The stateless/stateful split and the `RawTransaction` flow.
   </Card>
 
-  <Card title="Account Abstraction" icon="wallet" href="/For-Developers/Rain-SDK/Account-Abstraction">
-    Manage Alchemy smart accounts, connect users, and send transactions.
+  <Card title="Conventions" icon="ruler" href="/For-Developers/Rain-SDK/Conventions">
+    1-based options, 1e18 prices, bigints, slippage, deadlines.
   </Card>
 
-  <Card title="WebSockets & Data" icon="bolt" href="/For-Developers/Rain-SDK/WebSockets-and-Live-Data">
-    Subscribe to market events and stream live AMM pricing updates.
+  <Card title="Pools and sub-pools" icon="layer-group" href="/For-Developers/Rain-SDK/Pools-and-Subpools">
+    How Rain markets are modeled.
+  </Card>
+
+  <Card title="Environments" icon="server" href="/For-Developers/Rain-SDK/Environments-and-Configuration">
+    Development, stage, and production configuration.
+  </Card>
+
+  <Card title="Authentication" icon="key" href="/For-Developers/Rain-SDK/Authentication">
+    Wallet-signature login and the `accessToken` used by REST methods.
   </Card>
 </CardGroup>
+
+<Note>
+  **Using an AI coding assistant?** Point it at [`/llms.txt`](/llms.txt) — a
+  machine-readable index of every page in these docs — and it can write your
+  `rain-sdk-v2` integration directly against the verified signatures here.
+</Note>

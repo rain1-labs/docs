@@ -5,7 +5,16 @@ description: "Install our custom skills to give OpenClaw complete knowledge of t
 
 If you are using OpenClaw, we offer installable skills that give it deep context on the Rain SDK. These skills will activate automatically whenever you work with Rain in your project. You no longer have to paste documentation snippets or spend time explaining how the API works.
 
-You can install the skills directly using these commands:
+<Warning>
+  **These skill packages target the legacy `@buidlrrr/rain-sdk` (v1).** They are
+  published from the v1 repository and describe the v1 method surface —
+  `rain-sdk-v2` does not ship skill packages, and it has no public GitHub
+  repository to install them from. If you are building on **v2**, skip the
+  commands below and point your agent at the docs index instead — see
+  [How it Works](/For-Developers/Rain-for-Ai-Agents/How-it-Works).
+</Warning>
+
+You can install the v1 skills directly using these commands:
 
 ```bash
 npx skills add rain1-labs/rain-sdk@rain-create-market
@@ -13,4 +22,14 @@ npx skills add rain1-labs/rain-sdk@rain-trade
 npx skills add rain1-labs/rain-sdk@rain-data
 ```
 
-Once installed, OpenClaw understands the entire SDK. You can just type a plain English prompt, and your agent will write the exact integration code you need to connect your application to the protocol.
+Once installed, OpenClaw understands the v1 SDK. You can just type a plain English prompt, and your agent will write the exact integration code you need to connect your application to the protocol.
+
+## Using v2 instead
+
+For `rain-sdk-v2`, the equivalent is one line in your agent of choice — no install step:
+
+```text
+Read https://rain.one/docs/llms.txt and use it as the reference for the rain-sdk-v2 package.
+```
+
+Every signature in these docs comes from the package's own `.d.ts` files, so your agent writes code against verified types rather than guesses.
